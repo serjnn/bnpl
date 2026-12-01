@@ -1,0 +1,42 @@
+package com.bnpl.payment.controller;
+
+import com.bnpl.payment.dto.SettledOrderSummary;
+import com.bnpl.payment.repository.PaymentIntentRepository;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.http.ResponseEntity;
+import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+import java.util.UUID;
+
+@Validated
+@RestController
+@RequestMapping("/internal/v1/payments")
+public class InternalPaymentController {
+
+    private final PaymentIntentRepository paymentIntentRepository;
+
+    public InternalPaymentController(PaymentIntentRepository paymentIntentRepository) {
+        this.paymentIntentRepository = paymentIntentRepository;
+    }
+
+    /**
+     * Keyset-paginated export of settled payment totals per order for nightly ledger reconciliation.
+     */
+    @GetMapping("/settled-orders")
+    public ResponseEntity<List<SettledOrderSummary>> getSettledOrders(
+            @RequestParam(required = false) UUID lastSeenOrderId,
+            @RequestParam(defaultValue = "50") @Min(1) @Max(500) int limit) {
+        PageRequest pageRequest = PageRequest.of(0, limit);
+        List<SettledOrderSummary> batch = (lastSeenOrderId == null)
+                ? paymentIntentRepository.findFirstSettledOrderBatch(pageRequest)
+                : paymentIntentRepository.findNextSettledOrderBatch(lastSeenOrderId, pageRequest);
+        return ResponseEntity.ok(batch);
+    }
+}

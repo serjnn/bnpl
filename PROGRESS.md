@@ -85,3 +85,17 @@
   - `schedule-service`: Kafka `ProcessPaymentCommand` dispatch executed only after optimistic lock commit, strictly outside DB transactions.
   - `OutboxPublisherService` (both checkout and payment services): Poller removed `@Transactional` from batch loop; Kafka publishing executed outside DB transactions with timeout; messages marked `SENT` in dedicated short transactions only after confirmed ACK.
 - [x] Full test suite verified and passing across all modules.
+
+### Phase 7: `ledger-service` & Reconciliation
+- [x] Updated `docker/postgres/init.sql` with schemas: `ledger_schema`, `pii_schema`, `bki_schema`, `scoring_schema`, `notification_schema`.
+- [x] Updated `common-contracts`:
+  - `KafkaTopics`: added `bnpl.contracts.events` and `bnpl.notifications.commands`.
+  - Event records: `ContractClosedEvent`, `InstallmentOverdueEvent`, `InstallmentPaidEvent`.
+- [x] Updated `payment-service`: added keyset-paginated `GET /internal/v1/payments/settled-orders` (`SettledOrderSummary`) for reconciliation.
+- [x] `ledger-service` (Port `8084`, schema `ledger_schema`):
+  - Liquibase migration creating `ledger_accounts` (seeded with `ASSET_RECEIVABLES`, `LIABILITY_MERCHANT_PAYABLE`, `REVENUE_MDR_FEE`, `ASSET_ACQUIRING_CLEARING`), `journal_entries` (partial index `WHERE status = 'POSTED'`), `ledger_lines`, `reconciliation_quarantine`, and `processed_events`.
+  - Append-only double-entry ledger (`DoubleEntryLedgerService`) with `@PreUpdate`/`@PreRemove` immutability guards, `Persistable<UUID>` persistence, `sum(DEBIT) == sum(CREDIT)` enforcement, 4% `HALF_UP` penny-exact MDR, and compensating `REVERSED` entries.
+  - Idempotent Kafka listeners on `bnpl.orders.events` (`ORDER_AUTHORIZED`) and `bnpl.payments.results` (`PAYMENT_SETTLED`) backed by `processed_events` (`ON CONFLICT DO NOTHING`).
+  - Distributed `ReconciliationJob` (Redis ShedLock + Keyset pagination + `PaymentReconciliationClient` outside `@Transactional` + Soft-Quarantine isolating discrepant `order_id`s without halting batches).
+  - REST endpoints: `GET /v1/ledger/entries/{orderId}`, `GET /v1/ledger/accounts`, `GET /v1/ledger/quarantine`, `POST /v1/ledger/reconciliation/run`, `POST /v1/ledger/entries/{entryId}/reverse`.
+  - Unit tests (`DoubleEntryLedgerServiceTest`, `ReconciliationJobTest`) + PostgreSQL 16 Testcontainers integration test (`LedgerIntegrationTest`) verifying Liquibase schema, zero N+1 query counts, and soft-quarantine (8 tests passed).

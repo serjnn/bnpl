@@ -17,6 +17,7 @@
         <module>payment-service</module>
         <module>checkout-service</module>
         <module>schedule-service</module>
+        <module>ledger-service</module>
     </modules>
 
     <properties>

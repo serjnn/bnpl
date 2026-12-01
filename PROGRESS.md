@@ -131,3 +131,12 @@
 - [x] `checkout-service`:
   - Added `RiskScoringClient` calling `POST /v1/scoring/evaluate` synchronously outside `@Transactional` with PCI-safe `cardBlindHash` before calling `payment-service`.
   - Updated `CheckoutService` & `CheckoutServiceTest` (5 tests passed).
+
+### Phase 11: `notification-service` & Final E2E Documentation
+- [x] `notification-service` (Port `8088`, schema `notification_schema`):
+  - Liquibase migration creating `notifications` (`event_id UUID UNIQUE`, `channel`, `template`, `status`) and `processed_events`.
+  - Idempotent Kafka listeners (`NotificationEventListener`) on `bnpl.orders.events`, `bnpl.payments.results`, `bnpl.contracts.events`, and `bnpl.notifications.commands` backed by atomic `processed_events` (`ON CONFLICT DO NOTHING`) deduplication.
+  - Strict transaction boundary: `MockNotificationGateway` SMS/Push dispatch runs strictly outside `@Transactional`.
+  - REST endpoints: `GET /v1/notifications/user/{userId}`, `POST /v1/notifications/send`.
+  - Unit tests (`NotificationServiceTest`) + PostgreSQL 16 Testcontainers integration test (`NotificationIntegrationTest`) verifying duplicate Kafka event deduplication (2 tests passed).
+- [x] Updated `README.md` with the 8-service architecture diagram, engineering standards, startup commands, and E2E verification scenarios (`curl` + SQL across all 8 schemas).

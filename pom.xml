@@ -21,6 +21,7 @@
         <module>customer-profile-service</module>
         <module>bki-gateway-service</module>
         <module>risk-scoring-service</module>
+        <module>notification-service</module>
     </modules>
 
     <properties>

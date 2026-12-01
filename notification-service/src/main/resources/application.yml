@@ -1,0 +1,48 @@
+server:
+  port: 8088
+
+spring:
+  application:
+    name: notification-service
+
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/bnpl_db?currentSchema=notification_schema}
+    username: ${SPRING_DATASOURCE_USERNAME:bnpl_admin}
+    password: ${SPRING_DATASOURCE_PASSWORD:BnplSuperSecretDbPass2026!}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 30000
+
+  jpa:
+    database-platform: org.hibernate.dialect.PostgreSQLDialect
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        default_schema: notification_schema
+        default_batch_fetch_size: 20
+        format_sql: false
+        generate_statistics: false
+
+  liquibase:
+    enabled: true
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+    default-schema: notification_schema
+    liquibase-schema: notification_schema
+
+  kafka:
+    bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: notification-service-group
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.trusted.packages: "com.bnpl.*"
+
+bnpl:
+  notification:
+    sms-provider-name: MOCK_SMS_GATEWAY
+    push-provider-name: MOCK_FCM_GATEWAY

@@ -1,183 +1,244 @@
-# BNPL (Buy Now, Pay Later) MVP Platform
+# BNPL (Buy Now, Pay Later) Production Fintech Platform
 
-Production-grade, fault-tolerant **Buy Now, Pay Later (BNPL)** platform architecture built with Java 21, Spring Boot 3.3.x, PostgreSQL 16, Redis 7, Apache Kafka (KRaft), and ShedLock.
-
----
-
-## Architecture Overview
-
-The system splits customer purchases into **4 installments (25% every 2 weeks)**:
-* **1st Installment (25%):** Charged synchronously during checkout.
-* **Installments 2, 3, 4 (25% each):** Scheduled at +14, +28, and +42 days, billed asynchronously via a distributed nightly cron job with **Keyset/Cursor pagination** and Kafka events. The 4th installment enforces the **Penny-Balancing Invariant** (`totalAmount - (share1 + share2 + share3)`).
-
-```
-                      +-------------------+
-                      |   Client / Web    |
-                      +---------+---------+
-                                |
-             1. POST /v1/orders/checkout ($100.00)
-                                v
-                   +-------------------------+
-                   |    checkout-service     | (Port 8081)
-                   |  (Schema: checkout_db)  |
-                   +------------+------------+
-                                |
-             2. Sync HTTP POST /v1/payments/charge (1st share: $25.00)
-                [Outside @Transactional boundary]
-                                v
-                   +-------------------------+
-                   |     payment-service     | (Port 8082)
-                   |   (Schema: payment_db)  |
-                   +------------+------------+
-                                |
-        3. Calls Mock Bank Gateway (/mock-bank/v1/charge)
-        4. Writes PAYMENT_SETTLED to Outbox
-                                |
-        5. Returns HTTP 200 OK to checkout-service
-                                |
-        6. checkout-service writes ORDER_AUTHORIZED to Outbox
-                                |
-                                v
-        =================== Apache Kafka ===================
-          Topics:
-            - bnpl.orders.events
-            - bnpl.payments.commands
-            - bnpl.payments.results
-        ====================================================
-                                |
-        7. Consumes ORDER_AUTHORIZED
-                                v
-                   +-------------------------+
-                   |    schedule-service     | (Port 8083)
-                   |  (Schema: schedule_db)  |
-                   +-------------------------+
-                     - Generates 4 installments with Penny-Balancing
-                     - Distributed ShedLock Nightly Billing Job
-                     - Keyset/Cursor Pagination (No OFFSET/LIMIT)
-                     - Optimistic Locking (@Version)
-```
+Production-grade, fault-tolerant **Buy Now, Pay Later (BNPL)** microservices platform built with **Java 21**, **Spring Boot 3.3.x**, **PostgreSQL 16** (isolated schemas + Liquibase), **Redis 7** (idempotency, velocity, BKI cache, ShedLock), and **Apache Kafka (KRaft)**.
 
 ---
 
-## 3 Core Microservices
+## 8-Service Architecture Overview
 
-| Service | Port | Database Schema | Key Responsibilities |
+Purchases are split into **4 installments (25% every 2 weeks)**:
+* **Real-time Underwriting (`risk-scoring-service`):** Routes `< 50,000 RUB` through **Fast Track** (stop-list + Redis velocity) and `>= 50,000 RUB` through **Heavy Track** (PII Vault + Redis-cached BKI credit report + regulatory `PDN <= 50%` enforcement).
+* **1st Installment (25%):** Charged synchronously via `payment-service` during checkout (outside `@Transactional`).
+* **Installments 2, 3, 4 (25% each):** Scheduled at `+14`, `+28`, `+42` days with the **Penny-Balancing Invariant** (`Share_4 = Total - (Share_1 + Share_2 + Share_3)`), billed asynchronously via distributed ShedLock + Keyset/Cursor pagination.
+* **Double-Entry General Ledger & 218-FZ / 152-FZ Compliance:** Append-only accounting with 4% MDR calculation, nightly Soft-Quarantine reconciliation, AES-256-GCM PII Vault with blind indexing, BKI batch export, and idempotent customer notifications.
+
+```
+                         +--------------------+
+                         |   Client / Web     |
+                         +---------+----------+
+                                   |
+                1. POST /v1/orders/checkout
+                                   v
+                      +------------+-------------+
+                      |     checkout-service     | (Port 8081 / checkout_schema)
+                      +--+--------------------+--+
+                         |                    |
+  2a. Sync Risk Check    |                    |  2b. Sync 1st Share Charge (25%)
+  [Outside @Transactional]                    |  [Outside @Transactional]
+                         v                    v
+      +------------------+--+              +--+--------------------+
+      | risk-scoring-service|              |    payment-service    |
+      | (8087 / scoring_db) |              |  (8082 / payment_db)  |
+      +---+--------------+--+              +-----------+-----------+
+          |              |                             |
+          | Redis BKI    | Heavy Track (>=50k RUB)     | Mock Bank + HMAC Webhook
+          | Cache (24h)  v                             | Outbox -> PAYMENT_SETTLED
+          |    +---------+---------+                   |
+          +--->|bki-gateway-service|<-----+            |
+               | (8086 / bki_schema)      |            |
+               +---------+---------+      |            |
+                         |                |            |
+         PII + Income    |   218-FZ Export|            |
+         (X-Caller-Svc)  v                |            |
+               +---------+---------+      |            |
+               | customer-profile  |      |            |
+               | (8085 / pii_schema|      |            |
+               | AES-256-GCM+Audit)|      |            |
+               +-------------------+      |            |
+                                          |            |
+  ======================= Apache Kafka (KRaft) =======================
+   Topics:
+    - bnpl.orders.events        (ORDER_AUTHORIZED)
+    - bnpl.payments.commands    (ProcessPaymentCommand)
+    - bnpl.payments.results     (PAYMENT_SETTLED / PaymentResultEvent)
+    - bnpl.contracts.events     (CONTRACT_CLOSED / OVERDUE / PAID)
+    - bnpl.notifications.commands
+  ====================================================================
+      |                    |                     |
+      v                    v                     v
++-----+--------+   +-------+--------+   +--------+-------------+
+|schedule-svc  |   | ledger-service |   | notification-service |
+|(8083)        |   | (8084)         |   | (8088)               |
+|4-Share+Cron  |   | Double-Entry   |   | Idempotent SMS/Push  |
++--------------+   | Soft-Quarantine|   +----------------------+
+                   +----------------+
+```
+
+---
+
+## Microservices Directory
+
+| Service | Port | PostgreSQL Schema | Key Responsibilities |
 | :--- | :--- | :--- | :--- |
-| **`checkout-service`** | `8081` | `checkout_schema` | Order lifecycle, synchronous 1st-share payment orchestration, Transactional Outbox publishing `ORDER_AUTHORIZED`. |
-| **`payment-service`** | `8082` | `payment_schema` | Payment intents, Redis idempotency (`SETNX`), Mock Acquiring Bank, HMAC-SHA256 webhook ingress, Outbox publishing `PAYMENT_SETTLED`. PCI DSS SAQ-A compliant (raw PAN/CVV is never stored). |
-| **`schedule-service`** | `8083` | `schedule_schema` | Consumes `ORDER_AUTHORIZED`, generates 4-share schedules with penny-balancing, ShedLock distributed nightly billing cron with keyset pagination, `@Version` optimistic locking, and `PAYMENT_SETTLED` consumption. |
+| **`checkout-service`** | `8081` | `checkout_schema` | Order lifecycle, sync risk-scoring & 1st-share payment orchestration outside `@Transactional`, Transactional Outbox (`ORDER_AUTHORIZED`). |
+| **`payment-service`** | `8082` | `payment_schema` | Payment intents, Redis idempotency, Mock Acquiring Bank, HMAC-SHA256 webhooks, Outbox (`PAYMENT_SETTLED`), keyset settled-orders export. |
+| **`schedule-service`** | `8083` | `schedule_schema` | 4-share penny-balanced schedules, Redis ShedLock + Keyset billing cron, `@Version` optimistic locking, contract event emission. |
+| **`ledger-service`** | `8084` | `ledger_schema` | Append-only double-entry General Ledger (`sum(DEBIT) == sum(CREDIT)`), 4% MDR, ShedLock reconciliation with Soft-Quarantine. |
+| **`customer-profile-service`** | `8085` | `pii_schema` | 152-FZ PII Vault: AES-256-GCM envelope encryption (per-record DEK + key zeroing), HMAC-SHA256 blind index lookup, mandatory `pii_audit_logs`. |
+| **`bki-gateway-service`** | `8086` | `bki_schema` | 218-FZ Credit Bureau gateway: deterministic mock credit reports, idempotent contract event queue, ShedLock GOST-signed XML batch export. |
+| **`risk-scoring-service`** | `8087` | `scoring_schema` | Real-time underwriting: Fast Track (`< 50,000 RUB`) vs Heavy Track (`>= 50,000 RUB`) with Redis 24h BKI cache, stop-list, velocity, `PDN <= 50%`. |
+| **`notification-service`** | `8088` | `notification_schema` | Idempotent Kafka consumer (`processed_events`) dispatching mocked SMS/Push notifications without duplicate sends. |
 
 ---
 
-## Architectural Rules & Standards Enforced
+## Mandatory Engineering Standards Enforced
 
-1. **NO LOMBOK:** Zero Lombok usage across the entire project. Standard constructors, getters, and records are used.
-2. **Java Records Everywhere:** All REST Request/Response DTOs, Kafka Event payloads, and `@ConfigurationProperties` are Java records.
-3. **Jakarta Validation:** Incoming requests are strictly validated (`@NotNull`, `@Positive`, `@NotBlank`).
-4. **Strict Transaction Boundaries:** Network I/O (e.g. `checkout-service` calling `payment-service`, or `payment-service` calling the acquiring bank) is executed **strictly outside `@Transactional` blocks** to prevent HikariCP pool starvation.
-5. **Keyset / Cursor Pagination:** Background billing jobs use Keyset Cursor Pagination (`WHERE status = 'PENDING' AND due_date <= :today AND id > :lastSeenId ORDER BY id ASC LIMIT :batchSize`) instead of slow, resource-heavy `OFFSET / LIMIT` queries.
-6. **Financial Precision:** Exact `BigDecimal` arithmetic with `RoundingMode.HALF_UP` (`NUMERIC(19, 2)`). The 4th installment always balances pennies:
-   $$\text{Share}_4 = \text{Total} - (\text{Share}_1 + \text{Share}_2 + \text{Share}_3)$$
-7. **PCI DSS SAQ-A Compliance:** Raw card numbers (PAN) and CVV are **never saved to the database**. Only `card_mask` (`411122******4444`), opaque `card_token`, and `HMAC-SHA256` blind hash are persisted.
+1. **Zero Lombok:** Pure Java 21 `record`s for DTOs, Kafka payloads, and `@ConfigurationProperties`; explicit constructors/getters on JPA entities.
+2. **Strict Transaction Boundaries:** Zero HTTP (`RestClient`), Kafka publishing, Redis I/O, or AES-GCM crypto inside `@Transactional` blocks; short transactions live in dedicated `*TransactionService` beans.
+3. **Keyset / Cursor Pagination:** Zero `OFFSET / LIMIT` in batch jobs (`schedule-service`, `ledger-service`, `bki-gateway-service`, `payment-service`).
+4. **Financial Precision & Double-Entry:** `BigDecimal` (`NUMERIC(19,2)`), `RoundingMode.HALF_UP`, penny-balanced 4th installment, append-only ledger (`@PreUpdate`/`@PreRemove` guards + `REVERSED` compensating entries).
+5. **PCI DSS SAQ-A & 152-FZ PII Security:** Never store raw PAN/CVV or log raw PII; AES-256-GCM envelope encryption with memory wiping (`Arrays.fill(..., 0)`) and blind indexing.
 
 ---
 
-## Local Infrastructure Setup (Docker Compose)
+## Local Infrastructure & Running All 8 Services
 
-Start the shared infrastructure (PostgreSQL 16, Redis 7, Apache Kafka KRaft, Kafka UI):
-
+### 1. Start Infrastructure (PostgreSQL 16, Redis 7, Kafka KRaft, Kafka UI)
 ```bash
 docker-compose up -d
 ```
+* **PostgreSQL 16:** `localhost:5432` (`bnpl_db` / `bnpl_admin` / `BnplSuperSecretDbPass2026!`)
+* **Redis 7:** `localhost:6379` (`BnplRedisSecretPass2026!`)
+* **Kafka (KRaft):** `localhost:9092` | **Kafka UI:** `http://localhost:8080`
 
-### Components & Ports
-* **PostgreSQL 16:** `localhost:5432` (DB: `bnpl_db`, User: `bnpl_admin`, Pass: `BnplSuperSecretDbPass2026!`)
-  * Automatically creates schemas: `checkout_schema`, `payment_schema`, `schedule_schema`.
-* **Redis 7:** `localhost:6379` (Pass: `BnplRedisSecretPass2026!`)
-* **Apache Kafka (KRaft mode):** `localhost:9092`
-* **Kafka UI:** `http://localhost:8080`
-
----
-
-## Building and Running the Services
-
-### Build all modules and run tests:
+### 2. Build & Run Full Test Suite
 ```bash
-mvn clean install
+mvn clean test
 ```
 
-### Start the Microservices (separate terminals):
+### 3. Start Microservices (separate terminals)
 ```bash
-# Terminal 1: payment-service (Port 8082)
+mvn spring-boot:run -pl customer-profile-service
+mvn spring-boot:run -pl bki-gateway-service
+mvn spring-boot:run -pl risk-scoring-service
 mvn spring-boot:run -pl payment-service
-
-# Terminal 2: checkout-service (Port 8081)
 mvn spring-boot:run -pl checkout-service
-
-# Terminal 3: schedule-service (Port 8083)
 mvn spring-boot:run -pl schedule-service
+mvn spring-boot:run -pl ledger-service
+mvn spring-boot:run -pl notification-service
 ```
 
 ---
 
-## End-to-End Verification Scenarios
+## End-to-End Verification Scenarios (`curl` + SQL)
 
-### Scenario 1: Successful Checkout Flow ($100.00 Order)
+### Scenario 1: Store Encrypted PII & O(1) Blind Index Lookup (`customer-profile-service`)
+Create an encrypted customer profile (`USER_1` with clean passport `4510123456`, `USER_2` with high-debt passport `45109999`):
+```bash
+curl -X POST http://localhost:8085/internal/v1/profiles \
+  -H "Content-Type: application/json" \
+  -d '{
+    "userId": "11111111-1111-1111-1111-111111111111",
+    "fullName": "Ivan Petrov",
+    "passportNumber": "4510 123456",
+    "snils": "123-456-789 01",
+    "inn": "770123456789",
+    "phone": "+79991234567",
+    "birthDate": "1990-05-15",
+    "registrationAddress": "Moscow, Tverskaya 1",
+    "monthlyIncome": 100000.00
+  }'
 
-Create a $100.00 purchase. The system charges the 1st installment ($25.00) synchronously, authorizes the order, and publishes an outbox event to generate the schedule.
+curl -X POST http://localhost:8085/internal/v1/profiles \
+  -H "Content-Type: application/json" \
+  -d '{
+    "userId": "22222222-2222-2222-2222-222222222222",
+    "fullName": "Alexey Volkov",
+    "passportNumber": "4510 9999",
+    "snils": "987-654-321 09",
+    "inn": "770999888777",
+    "phone": "+79997654321",
+    "birthDate": "1988-02-10",
+    "registrationAddress": "Moscow, Lenina 5",
+    "monthlyIncome": 100000.00
+  }'
+```
 
+Perform an **O(1) Blind Index lookup** (no decryption, no audit log created):
+```bash
+curl "http://localhost:8085/internal/v1/profiles/lookup?passport=4510123456"
+```
+
+Read decrypted PII (requires `X-Caller-Service` header and writes a 152-FZ audit log):
+```bash
+curl http://localhost:8085/internal/v1/profiles/11111111-1111-1111-1111-111111111111/pii \
+  -H "X-Caller-Service: admin-audit-cli" \
+  -H "X-Access-Reason: E2E_VERIFICATION"
+
+curl http://localhost:8085/internal/v1/profiles/11111111-1111-1111-1111-111111111111/audit-logs
+```
+
+---
+
+### Scenario 2: Fast Track Checkout (`< 50,000 RUB`, $100.00 / 100.00 RUB)
 ```bash
 curl -X POST http://localhost:8081/v1/orders/checkout \
   -H "Content-Type: application/json" \
   -d '{
     "userId": "11111111-1111-1111-1111-111111111111",
-    "merchantOrderId": "ORDER-DEMO-001",
+    "merchantOrderId": "ORDER-FAST-001",
     "totalAmount": 100.00,
     "pan": "4111222233334444"
   }'
 ```
 
-**Expected Response (HTTP 200):**
-```json
-{
-  "orderId": "...",
-  "merchantOrderId": "ORDER-DEMO-001",
-  "userId": "11111111-1111-1111-1111-111111111111",
-  "totalAmount": 100.00,
-  "firstShareAmount": 25.00,
-  "status": "AUTHORIZED",
-  "paymentExternalTxId": "tx_bank_...",
-  "cardToken": "tok_...",
-  "createdAt": "..."
-}
-```
-
 ---
 
-### Scenario 2: Idempotency & Duplicate Request Protection
-
-Resend the exact same checkout request:
-
+### Scenario 3: Heavy Track (`>= 50,000 RUB`) — Approval & PDN > 50% Rejection (`risk-scoring-service`)
+**Case A (Approved Heavy Track — `USER_1`, BKI obligations `15,000 / 100,000 = 0.15` PDN):**
 ```bash
 curl -X POST http://localhost:8081/v1/orders/checkout \
   -H "Content-Type: application/json" \
   -d '{
     "userId": "11111111-1111-1111-1111-111111111111",
-    "merchantOrderId": "ORDER-DEMO-001",
-    "totalAmount": 100.00,
+    "merchantOrderId": "ORDER-HEAVY-OK-001",
+    "totalAmount": 60000.00,
     "pan": "4111222233334444"
   }'
 ```
 
-**Result:** The system detects the existing order, prevents any duplicate payment call, and returns the existing order details with HTTP 200.
+**Case B (Rejected Heavy Track — `USER_2` passport `4510 9999`, BKI obligations `90,000 / 100,000 = 0.90 > 0.50` PDN):**
+```bash
+curl -X POST http://localhost:8081/v1/orders/checkout \
+  -H "Content-Type: application/json" \
+  -d '{
+    "userId": "22222222-2222-2222-2222-222222222222",
+    "merchantOrderId": "ORDER-HEAVY-PDN-REJECT",
+    "totalAmount": 75000.00,
+    "pan": "4111222233334444"
+  }'
+```
+*(Returns `"status": "REJECTED"` without charging `payment-service`.)*
+
+Verify direct scoring & 24h Redis BKI cache hit (`bkiCacheHit: true` on 2nd call):
+```bash
+curl -X POST http://localhost:8087/v1/scoring/evaluate \
+  -H "Content-Type: application/json" \
+  -d '{
+    "orderId": "33333333-3333-3333-3333-333333333333",
+    "userId": "22222222-2222-2222-2222-222222222222",
+    "orderAmount": 75000.00,
+    "cardBlindHash": "sample_hash_001",
+    "passportNumber": "45109999",
+    "monthlyIncome": 100000.00
+  }'
+```
 
 ---
 
-### Scenario 3: Deterministic Bank Failure Simulation (Insufficient Funds)
-
-Using a test card ending in `0000` triggers the Mock Acquiring Bank's deterministic decline:
-
+### Scenario 4: Idempotency & Deterministic Bank Failure
 ```bash
+# Duplicate merchantOrderId returns existing order without charging again
+curl -X POST http://localhost:8081/v1/orders/checkout \
+  -H "Content-Type: application/json" \
+  -d '{
+    "userId": "11111111-1111-1111-1111-111111111111",
+    "merchantOrderId": "ORDER-FAST-001",
+    "totalAmount": 100.00,
+    "pan": "4111222233334444"
+  }'
+
+# Card ending in 0000 triggers Mock Bank INSUFFICIENT_FUNDS
 curl -X POST http://localhost:8081/v1/orders/checkout \
   -H "Content-Type: application/json" \
   -d '{
@@ -188,101 +249,56 @@ curl -X POST http://localhost:8081/v1/orders/checkout \
   }'
 ```
 
-**Expected Response:**
-```json
-{
-  "orderId": "...",
-  "merchantOrderId": "ORDER-FAIL-001",
-  "totalAmount": 50.00,
-  "firstShareAmount": 12.50,
-  "status": "REJECTED"
-}
+---
+
+### Scenario 5: Double-Entry Ledger Balance & Reconciliation (`ledger-service`)
+Check General Ledger trial balance (`sum(DEBIT) == sum(CREDIT)`, 4% MDR fee) and order journal entries:
+```bash
+curl http://localhost:8084/v1/ledger/accounts
+curl http://localhost:8084/v1/ledger/entries/<ORDER_ID>
+curl -X POST http://localhost:8084/v1/ledger/reconciliation/run
+curl http://localhost:8084/v1/ledger/quarantine
 ```
 
 ---
 
-### Scenario 4: Repayment Schedule & Penny-Balancing Invariant Check
-
-Fetch the repayment schedule for the authorized order:
-
+### Scenario 6: Repayment Schedule, Billing Cron, BKI Export & Notifications
 ```bash
+# Inspect 4-share penny-balanced schedule
 curl http://localhost:8083/v1/schedules/<ORDER_ID>
-```
 
-**Expected Response:**
-* Total Amount: `100.00`
-* Remaining Debt: `75.00`
-* 4 Installments:
-  * Installment 1: `$25.00`, Status: `PAID`, Due Date: Today
-  * Installment 2: `$25.00`, Status: `PENDING`, Due Date: +14 days
-  * Installment 3: `$25.00`, Status: `PENDING`, Due Date: +28 days
-  * Installment 4: `$25.00`, Status: `PENDING`, Due Date: +42 days (Penny-Balanced)
-
-*(Note: For total amount $100.03, shares are calculated as `$25.01`, `$25.01`, `$25.01`, and `$25.00`, perfectly balancing to $100.03)*.
-
----
-
-### Scenario 5: Triggering Distributed Keyset Billing Cron
-
-Trigger the nightly billing job manually to process all due installments via keyset pagination:
-
-```bash
+# Trigger nightly ShedLock keyset billing cron
 curl -X POST http://localhost:8083/v1/schedules/billing/run
-```
 
-**Expected Response:**
-```json
-{
-  "status": "COMPLETED",
-  "processedInstallments": 0
-}
-```
+# Trigger 218-FZ BKI GOST-signed XML batch export
+curl -X POST http://localhost:8086/v1/bki/export/run
+curl http://localhost:8086/v1/bki/queue
 
----
-
-### Scenario 6: Webhook Ingress with HMAC-SHA256 Verification
-
-To simulate an asynchronous settlement notification from the acquiring bank:
-
-Payload:
-```json
-{"paymentIntentId":"<INTENT_UUID>","externalTxId":"tx_bank_settled_999","status":"SUCCEEDED","timestamp":"2026-11-14T12:00:00Z"}
-```
-
-Calculate HMAC-SHA256 signature using the secret `whsec_9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c`, then send:
-
-```bash
-curl -X POST http://localhost:8082/v1/payments/webhook \
-  -H "Content-Type: application/json" \
-  -H "X-Signature-SHA256: <CALCULATED_HMAC_HEX>" \
-  -d '{"paymentIntentId":"<INTENT_UUID>","externalTxId":"tx_bank_settled_999","status":"SUCCEEDED","timestamp":"2026-11-14T12:00:00Z"}'
+# Inspect idempotent customer notifications
+curl http://localhost:8088/v1/notifications/user/11111111-1111-1111-1111-111111111111
 ```
 
 ---
 
-### Scenario 7: PostgreSQL Database Verification
-
-Connect to Postgres to inspect tables across all three isolated schemas:
-
+### Scenario 7: PostgreSQL Verification Across All 8 Schemas
 ```bash
 docker exec -it bnpl-postgres psql -U bnpl_admin -d bnpl_db
 ```
-
 ```sql
--- Check checkout orders
-SELECT id, merchant_order_id, total_amount, status, created_at 
-FROM checkout_schema.bnpl_orders;
+SELECT id, merchant_order_id, total_amount, status FROM checkout_schema.bnpl_orders;
+SELECT id, order_id, amount, card_mask, card_token, status FROM payment_schema.payment_intents;
+SELECT id, order_id, total_amount, remaining_debt, status FROM schedule_schema.payment_schedules;
 
--- Verify PCI DSS SAQ-A compliance (no PAN stored!)
-SELECT id, amount, card_mask, card_token, card_blind_hash, status, external_tx_id 
-FROM payment_schema.payment_intents;
+-- Double-entry General Ledger trial balance (must equal 0 difference)
+SELECT direction, SUM(amount) FROM ledger_schema.ledger_lines GROUP BY direction;
+SELECT order_id, expected_amount, actual_amount, reason, status FROM ledger_schema.reconciliation_quarantine;
 
--- Check schedules and remaining debt
-SELECT id, order_id, total_amount, remaining_debt, status 
-FROM schedule_schema.payment_schedules;
+-- PII Vault & 152-FZ Audit Logs
+SELECT user_id, phone_masked, passport_blind_hash, length(encrypted_pii_blob) FROM pii_schema.customer_profiles;
+SELECT user_id, accessor_service, reason, accessed_at FROM pii_schema.pii_audit_logs;
 
--- Check installments and optimistic lock version
-SELECT id, installment_number, amount, due_date, status, version 
-FROM schedule_schema.installments 
-ORDER BY installment_number ASC;
+-- BKI Queue, Risk Scoring, Notifications
+SELECT contract_id, event_type, status FROM bki_schema.bki_export_queue;
+SELECT order_id, track, pdn_ratio, score, decision, rejection_reason FROM scoring_schema.scoring_decisions;
+SELECT event_id, user_id, channel, template, status FROM notification_schema.notifications;
 ```

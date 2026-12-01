@@ -5,5 +5,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "bnpl.checkout")
 public record CheckoutProperties(
         String paymentServiceUrl,
+        String riskScoringServiceUrl,
+        String blindIndexPepper,
         int timeoutMs
 ) {}

@@ -118,3 +118,16 @@
   - Distributed `BkiBatchExportJob` (Redis ShedLock + keyset pagination + `CustomerProfileClient` outside `@Transactional` + `GostXmlExportBuilder` generating mocked GOST R 34.10-2012 signed 218-FZ XML packages without logging raw PII).
   - REST endpoints: `POST /internal/v1/bki/credit-report`, `POST /v1/bki/export/run`, `GET /v1/bki/queue`.
   - Unit tests (`MockBkiCreditReportServiceTest`, `BkiBatchExportJobTest`) + PostgreSQL 16 Testcontainers integration test (`BkiGatewayIntegrationTest`) (3 tests passed).
+
+### Phase 10: `risk-scoring-service` & Checkout Integration
+- [x] `risk-scoring-service` (Port `8087`, schema `scoring_schema`):
+  - Liquibase migration creating `scoring_decisions` (`order_id UNIQUE`, `track`, `pdn_ratio NUMERIC(5,2)`, `decision`) and `card_stop_list` (`card_blind_hash PK`).
+  - Dual-track underwriting (`RiskScoringService`):
+    - **Fast Track (`< 50,000.00 RUB`):** card blind-hash stop-list check, Redis velocity counters (`VelocityCheckService`), and internal risk scoring without calling BKI.
+    - **Heavy Track (`>= 50,000.00 RUB`):** fetches KYC/income from `customer-profile-service` when needed, checks Redis 24h BKI report cache (`BkiReportCacheService`) to prevent duplicate paid BKI API calls, calls `bki-gateway-service`, and rejects if `pdnRatio > 0.50` or `overdueCount > 0`.
+  - Strict transaction boundaries: all HTTP/Redis I/O executes strictly outside `@Transactional`.
+  - REST endpoints: `POST /v1/scoring/evaluate`, `POST /v1/scoring/stop-list`.
+  - Unit tests (`RiskScoringServiceTest`) + PostgreSQL 16 & Redis 7 Testcontainers integration test (`RiskScoringIntegrationTest`) (5 tests passed).
+- [x] `checkout-service`:
+  - Added `RiskScoringClient` calling `POST /v1/scoring/evaluate` synchronously outside `@Transactional` with PCI-safe `cardBlindHash` before calling `payment-service`.
+  - Updated `CheckoutService` & `CheckoutServiceTest` (5 tests passed).

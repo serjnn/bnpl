@@ -1,0 +1,51 @@
+server:
+  port: 8087
+
+spring:
+  application:
+    name: risk-scoring-service
+
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/bnpl_db?currentSchema=scoring_schema}
+    username: ${SPRING_DATASOURCE_USERNAME:bnpl_admin}
+    password: ${SPRING_DATASOURCE_PASSWORD:BnplSuperSecretDbPass2026!}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 30000
+
+  jpa:
+    database-platform: org.hibernate.dialect.PostgreSQLDialect
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        default_schema: scoring_schema
+        default_batch_fetch_size: 20
+        format_sql: false
+        generate_statistics: false
+
+  liquibase:
+    enabled: true
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+    default-schema: scoring_schema
+    liquibase-schema: scoring_schema
+
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      password: ${SPRING_DATA_REDIS_PASSWORD:BnplRedisSecretPass2026!}
+      timeout: 2000ms
+
+bnpl:
+  scoring:
+    heavy-track-threshold: 50000.00
+    max-pdn-ratio: 0.50
+    bki-cache-ttl-hours: 24
+    velocity-window-seconds: 600
+    max-velocity-attempts: 5
+    bki-gateway-url: ${BKI_GATEWAY_URL:http://localhost:8086}
+    customer-profile-url: ${CUSTOMER_PROFILE_URL:http://localhost:8085}
+    timeout-ms: 5000

@@ -20,6 +20,7 @@
         <module>ledger-service</module>
         <module>customer-profile-service</module>
         <module>bki-gateway-service</module>
+        <module>risk-scoring-service</module>
     </modules>
 
     <properties>

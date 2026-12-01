@@ -99,3 +99,12 @@
   - Distributed `ReconciliationJob` (Redis ShedLock + Keyset pagination + `PaymentReconciliationClient` outside `@Transactional` + Soft-Quarantine isolating discrepant `order_id`s without halting batches).
   - REST endpoints: `GET /v1/ledger/entries/{orderId}`, `GET /v1/ledger/accounts`, `GET /v1/ledger/quarantine`, `POST /v1/ledger/reconciliation/run`, `POST /v1/ledger/entries/{entryId}/reverse`.
   - Unit tests (`DoubleEntryLedgerServiceTest`, `ReconciliationJobTest`) + PostgreSQL 16 Testcontainers integration test (`LedgerIntegrationTest`) verifying Liquibase schema, zero N+1 query counts, and soft-quarantine (8 tests passed).
+
+### Phase 8: `customer-profile-service` (PII Vault)
+- [x] `customer-profile-service` (Port `8085`, schema `pii_schema`):
+  - Liquibase migration creating `customer_profiles` (unique indexes on `passport_blind_hash` and `snils_blind_hash`) and `pii_audit_logs`.
+  - AES-256-GCM Envelope Encryption (`EnvelopeEncryptionService`) generating per-record 256-bit DEKs and random 12-byte IVs, wrapping DEKs with Master KEK, zeroing sensitive key/plaintext byte arrays in `finally` blocks, and never logging raw PII.
+  - HMAC-SHA256 Blind Indexing (`computePassportBlindHash`, `computeSnilsBlindHash`) for O(1) lookups without decryption.
+  - Strict transaction boundary: crypto runs outside `@Transactional`; `CustomerProfileTransactionService` stores profiles and atomically records mandatory 152-FZ `pii_audit_logs` on every PII read.
+  - REST endpoints: `POST /internal/v1/profiles`, `GET /internal/v1/profiles/{userId}/pii` (requires `X-Caller-Service` header), `GET /internal/v1/profiles/lookup?passport=...`, `GET /internal/v1/profiles/{userId}/audit-logs`.
+  - Unit tests (`EnvelopeEncryptionServiceTest`) + PostgreSQL 16 Testcontainers integration test (`CustomerProfileIntegrationTest`) verifying ciphertext/IV randomness, DEK zeroing, tamper detection, blind-index lookup, and audit logging (5 tests passed).

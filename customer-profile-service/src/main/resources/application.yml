@@ -1,0 +1,38 @@
+server:
+  port: 8085
+
+spring:
+  application:
+    name: customer-profile-service
+
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/bnpl_db?currentSchema=pii_schema}
+    username: ${SPRING_DATASOURCE_USERNAME:bnpl_admin}
+    password: ${SPRING_DATASOURCE_PASSWORD:BnplSuperSecretDbPass2026!}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 30000
+
+  jpa:
+    database-platform: org.hibernate.dialect.PostgreSQLDialect
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        default_schema: pii_schema
+        default_batch_fetch_size: 20
+        format_sql: false
+        generate_statistics: false
+
+  liquibase:
+    enabled: true
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+    default-schema: pii_schema
+    liquibase-schema: pii_schema
+
+bnpl:
+  pii:
+    master-kek-base64: ${PII_MASTER_KEK_BASE64:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
+    blind-index-pepper: ${PII_BLIND_INDEX_PEPPER:pii_pep_9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d}

@@ -19,6 +19,7 @@
         <module>schedule-service</module>
         <module>ledger-service</module>
         <module>customer-profile-service</module>
+        <module>bki-gateway-service</module>
     </modules>
 
     <properties>

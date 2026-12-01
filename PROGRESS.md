@@ -108,3 +108,13 @@
   - Strict transaction boundary: crypto runs outside `@Transactional`; `CustomerProfileTransactionService` stores profiles and atomically records mandatory 152-FZ `pii_audit_logs` on every PII read.
   - REST endpoints: `POST /internal/v1/profiles`, `GET /internal/v1/profiles/{userId}/pii` (requires `X-Caller-Service` header), `GET /internal/v1/profiles/lookup?passport=...`, `GET /internal/v1/profiles/{userId}/audit-logs`.
   - Unit tests (`EnvelopeEncryptionServiceTest`) + PostgreSQL 16 Testcontainers integration test (`CustomerProfileIntegrationTest`) verifying ciphertext/IV randomness, DEK zeroing, tamper detection, blind-index lookup, and audit logging (5 tests passed).
+
+### Phase 9: `bki-gateway-service`
+- [x] `bki-gateway-service` (Port `8086`, schema `bki_schema`):
+  - Liquibase migration creating `bki_export_queue` (cursor index `idx_bki_export_queue_cursor` on `(status, id)`, `JSONB` payload, `@Version`) and `processed_events`.
+  - Mocked 218-FZ BKI Credit Report endpoint (`POST /internal/v1/bki/credit-report`) returning deterministic monthly obligations & delinquency counts based on passport suffix (`9999` -> `90000.00 RUB`, `8888` -> `60000.00 RUB`, `7777` -> `35000.00 RUB`, default -> `15000.00 RUB`).
+  - Idempotent Kafka consumers (`BkiContractEventListener`) on `bnpl.contracts.events` (`CONTRACT_CLOSED`, `OVERDUE`, `INSTALLMENT_PAID`) and `bnpl.orders.events` (`CONTRACT_ISSUED`) backed by `processed_events`.
+  - Updated `schedule-service` (`InstallmentSettlementService` + `PaymentSettledListener`) to emit `InstallmentPaidEvent`, `ContractClosedEvent`, and `InstallmentOverdueEvent` onto `bnpl.contracts.events` strictly outside `@Transactional`.
+  - Distributed `BkiBatchExportJob` (Redis ShedLock + keyset pagination + `CustomerProfileClient` outside `@Transactional` + `GostXmlExportBuilder` generating mocked GOST R 34.10-2012 signed 218-FZ XML packages without logging raw PII).
+  - REST endpoints: `POST /internal/v1/bki/credit-report`, `POST /v1/bki/export/run`, `GET /v1/bki/queue`.
+  - Unit tests (`MockBkiCreditReportServiceTest`, `BkiBatchExportJobTest`) + PostgreSQL 16 Testcontainers integration test (`BkiGatewayIntegrationTest`) (3 tests passed).

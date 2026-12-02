@@ -2,8 +2,12 @@ package com.bnpl.pii.controller;
 
 import com.bnpl.pii.domain.CustomerProfileEntity;
 import com.bnpl.pii.domain.PiiAuditLogEntity;
+import com.bnpl.pii.dto.BatchPiiRequest;
+import com.bnpl.pii.dto.PiiAuditLogResponse;
+import com.bnpl.pii.dto.ProfileLookupRequest;
 import com.bnpl.pii.repository.CustomerProfileRepository;
 import com.bnpl.pii.repository.PiiAuditLogRepository;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,6 +17,7 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -22,8 +27,10 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -94,9 +101,10 @@ class CustomerProfileIntegrationTest {
         String rawCiphertext = new String(stored.getEncryptedPiiBlob(), StandardCharsets.UTF_8);
         assertThat(rawCiphertext).doesNotContain("Sergey Sokolov", "654321", "112-233-445");
 
-        // 2. O(1) Blind Index lookup without decryption must NOT create an audit log
-        mockMvc.perform(get("/internal/v1/profiles/lookup")
-                        .param("passport", "4510654321"))
+        // 2. O(1) Blind Index lookup via POST JSON body without decryption must NOT create an audit log
+        mockMvc.perform(post("/internal/v1/profiles/lookup")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new ProfileLookupRequest("4510654321", null))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.userId").value(userId.toString()))
                 .andExpect(jsonPath("$.phoneMasked").value("+7999***4567"));
@@ -121,5 +129,124 @@ class CustomerProfileIntegrationTest {
         assertThat(auditLogs).hasSize(1);
         assertThat(auditLogs.get(0).getAccessorService()).isEqualTo("bki-gateway-service");
         assertThat(auditLogs.get(0).getReason()).isEqualTo("218_FZ_EXPORT");
+        assertThat(auditLogs.get(0).getOutcome()).isEqualTo("GRANTED");
+    }
+
+    @Test
+    void shouldHandleConflictsBatchUpdateKeysetAuditLogsAndErasure() throws Exception {
+        UUID user1 = UUID.randomUUID();
+        UUID user2 = UUID.randomUUID();
+        UUID missingUser = UUID.randomUUID();
+
+        // Create two profiles
+        mockMvc.perform(post("/internal/v1/profiles")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(profileJson(user1, "Olga Orlova", "4511 111111", "222-333-444 55", "+79990001122", 140000.00)))
+                .andExpect(status().isCreated());
+        mockMvc.perform(post("/internal/v1/profiles")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(profileJson(user2, "Pavel Pavlov", "4512 222222", "333-444-555 66", "+79990003344", 210000.00)))
+                .andExpect(status().isCreated());
+
+        // Same userId -> 409 PROFILE_ALREADY_EXISTS
+        mockMvc.perform(post("/internal/v1/profiles")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(profileJson(user1, "Olga Duplicate", "4513 333333", "444-555-666 77", "+79990001122", 140000.00)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("PROFILE_ALREADY_EXISTS"));
+
+        // Different userId with same passport -> 409 DUPLICATE_IDENTITY_DOCUMENT
+        mockMvc.perform(post("/internal/v1/profiles")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(profileJson(UUID.randomUUID(), "Impostor", "4511111111", "555-666-777 88", "+79990009999", 100000.00)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("DUPLICATE_IDENTITY_DOCUMENT"));
+
+        // Missing profile PII read writes NOT_FOUND audit log in separate transaction
+        mockMvc.perform(get("/internal/v1/profiles/{userId}/pii", missingUser)
+                        .header("X-Caller-Service", "risk-scoring-service")
+                        .header("X-Access-Reason", "PDN_CHECK"))
+                .andExpect(status().isNotFound());
+
+        List<PiiAuditLogEntity> missingLogs = auditLogRepository.findByUserIdOrderByAccessedAtDesc(missingUser);
+        assertThat(missingLogs).hasSize(1);
+        assertThat(missingLogs.get(0).getOutcome()).isEqualTo("NOT_FOUND");
+        assertThat(missingLogs.get(0).getAccessorService()).isEqualTo("risk-scoring-service");
+
+        // Update user1 via PUT and verify batch-pii decrypts user1 + user2
+        mockMvc.perform(put("/internal/v1/profiles/{userId}", user1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(profileJson(user1, "Olga Orlova-Updated", "4511 111111", "222-333-444 55", "+79990001122", 165000.00)))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/internal/v1/profiles/batch-pii")
+                        .header("X-Caller-Service", "bki-gateway-service")
+                        .header("X-Access-Reason", "BATCH_218_FZ_EXPORT")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new BatchPiiRequest(List.of(user1, user2, missingUser)))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2));
+
+        // Additional read on user1 so we have 2 audit entries for cursor pagination
+        mockMvc.perform(get("/internal/v1/profiles/{userId}/pii", user1)
+                        .header("X-Caller-Service", "risk-scoring-service")
+                        .header("X-Access-Reason", "MANUAL_REVIEW"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.fullName").value("Olga Orlova-Updated"))
+                .andExpect(jsonPath("$.monthlyIncome").value(165000.00));
+
+        // Keyset cursor pagination on /audit-logs
+        MvcResult page1Result = mockMvc.perform(get("/internal/v1/profiles/{userId}/audit-logs", user1)
+                        .param("limit", "1"))
+                .andExpect(status().isOk())
+                .andReturn();
+        List<PiiAuditLogResponse> page1 = objectMapper.readValue(
+                page1Result.getResponse().getContentAsString(), new TypeReference<>() {});
+        assertThat(page1).hasSize(1);
+
+        MvcResult page2Result = mockMvc.perform(get("/internal/v1/profiles/{userId}/audit-logs", user1)
+                        .param("lastAccessedAt", page1.get(0).accessedAt().toString())
+                        .param("lastId", page1.get(0).id().toString())
+                        .param("limit", "1"))
+                .andExpect(status().isOk())
+                .andReturn();
+        List<PiiAuditLogResponse> page2 = objectMapper.readValue(
+                page2Result.getResponse().getContentAsString(), new TypeReference<>() {});
+        assertThat(page2).hasSize(1);
+        assertThat(page2.get(0).id()).isNotEqualTo(page1.get(0).id());
+
+        // Erase user1 (152-FZ) -> 204, ERASED audit log, then 404 on read
+        mockMvc.perform(delete("/internal/v1/profiles/{userId}", user1)
+                        .header("X-Caller-Service", "compliance-service")
+                        .header("X-Access-Reason", "152_FZ_RIGHT_TO_ERASURE"))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(get("/internal/v1/profiles/{userId}/pii", user1)
+                        .header("X-Caller-Service", "risk-scoring-service")
+                        .header("X-Access-Reason", "POST_ERASURE_CHECK"))
+                .andExpect(status().isNotFound());
+
+        List<PiiAuditLogEntity> user1Logs = auditLogRepository.findByUserIdOrderByAccessedAtDesc(user1);
+        assertThat(user1Logs).extracting(PiiAuditLogEntity::getOutcome)
+                .contains("GRANTED", "ERASED", "NOT_FOUND");
+    }
+
+    private String profileJson(UUID userId,
+                               String fullName,
+                               String passportNumber,
+                               String snils,
+                               String phone,
+                               double monthlyIncome) throws Exception {
+        return objectMapper.writeValueAsString(new java.util.LinkedHashMap<String, Object>() {{
+            put("userId", userId);
+            put("fullName", fullName);
+            put("passportNumber", passportNumber);
+            put("snils", snils);
+            put("inn", "770123456789");
+            put("phone", phone);
+            put("birthDate", "1991-08-24");
+            put("registrationAddress", "Moscow, Arbat 12");
+            put("monthlyIncome", monthlyIncome);
+        }});
     }
 }

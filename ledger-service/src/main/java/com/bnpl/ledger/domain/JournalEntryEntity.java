@@ -1,5 +1,6 @@
 package com.bnpl.ledger.domain;
 
+import com.bnpl.common.money.InstallmentPlanCalculator;
 import jakarta.persistence.CascadeType;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -43,6 +44,12 @@ public class JournalEntryEntity implements Persistable<UUID> {
     @Column(name = "status", nullable = false, updatable = false, length = 32)
     private EntryStatus status;
 
+    @Column(name = "reversed_entry_id", unique = true, updatable = false)
+    private UUID reversedEntryId;
+
+    @Column(name = "currency", nullable = false, updatable = false, length = 3)
+    private String currency;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -61,10 +68,22 @@ public class JournalEntryEntity implements Persistable<UUID> {
                               String eventType,
                               EntryStatus status,
                               Instant createdAt) {
+        this(id, referenceId, eventType, status, null, InstallmentPlanCalculator.DEFAULT_CURRENCY, createdAt);
+    }
+
+    public JournalEntryEntity(UUID id,
+                              UUID referenceId,
+                              String eventType,
+                              EntryStatus status,
+                              UUID reversedEntryId,
+                              String currency,
+                              Instant createdAt) {
         this.id = Objects.requireNonNull(id, "id must not be null");
         this.referenceId = Objects.requireNonNull(referenceId, "referenceId must not be null");
         this.eventType = Objects.requireNonNull(eventType, "eventType must not be null");
         this.status = Objects.requireNonNull(status, "status must not be null");
+        this.reversedEntryId = reversedEntryId;
+        this.currency = Objects.requireNonNull(currency, "currency must not be null");
         this.createdAt = Objects.requireNonNull(createdAt, "createdAt must not be null");
     }
 
@@ -79,8 +98,6 @@ public class JournalEntryEntity implements Persistable<UUID> {
      */
     @PrePersist
     public void validateDoubleEntryInvariant() {
-        // FINTECH-CRITICAL: Double-entry invariant check prevents unbalanced postings or zero/negative
-        // amounts from corrupting the General Ledger trial balance (Assets = Liabilities + Revenue).
         if (lines == null || lines.isEmpty()) {
             throw new UnbalancedJournalEntryException("JournalEntry " + id + " must contain at least two ledger lines");
         }
@@ -111,14 +128,11 @@ public class JournalEntryEntity implements Persistable<UUID> {
 
     @PreUpdate
     public void preventUpdate() {
-        // FINTECH-CRITICAL: Append-only ledger guard blocks in-place mutation of historical entries;
-        // corrections must be posted as a new compensating REVERSED journal entry.
         throw new ImmutableLedgerException("journal_entries is append-only; updates are forbidden for entry " + id);
     }
 
     @PreRemove
     public void preventDelete() {
-        // FINTECH-CRITICAL: Append-only ledger guard blocks deletion of financial audit trail rows.
         throw new ImmutableLedgerException("journal_entries is append-only; deletes are forbidden for entry " + id);
     }
 
@@ -148,6 +162,14 @@ public class JournalEntryEntity implements Persistable<UUID> {
 
     public EntryStatus getStatus() {
         return status;
+    }
+
+    public UUID getReversedEntryId() {
+        return reversedEntryId;
+    }
+
+    public String getCurrency() {
+        return currency;
     }
 
     public Instant getCreatedAt() {

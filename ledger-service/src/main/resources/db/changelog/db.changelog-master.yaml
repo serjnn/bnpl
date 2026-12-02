@@ -1,3 +1,5 @@
 databaseChangeLog:
   - include:
       file: db/changelog/changes/001-init-ledger-schema.sql
+  - include:
+      file: db/changelog/changes/002-r4-ledger-hardening.sql

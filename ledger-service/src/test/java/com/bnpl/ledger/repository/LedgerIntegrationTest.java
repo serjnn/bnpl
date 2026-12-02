@@ -4,6 +4,7 @@ import com.bnpl.common.events.OrderAuthorizedEvent;
 import com.bnpl.common.events.PaymentSettledEvent;
 import com.bnpl.ledger.config.LedgerProperties;
 import com.bnpl.ledger.config.LedgerWebConfig;
+import com.bnpl.ledger.domain.DuplicateReversalException;
 import com.bnpl.ledger.domain.EntryStatus;
 import com.bnpl.ledger.domain.ImmutableLedgerException;
 import com.bnpl.ledger.domain.JournalEntryEntity;
@@ -161,6 +162,10 @@ class LedgerIntegrationTest {
         // Reversing creates a NEW REVERSED journal entry while keeping original POSTED
         JournalEntryEntity reversal = ledgerService.reverseJournalEntry(posted.getId());
         entityManager.flush();
+
+        // Attempting a second reversal on the same original entry must fail with DuplicateReversalException
+        assertThatThrownBy(() -> ledgerService.reverseJournalEntry(posted.getId()))
+                .isInstanceOf(DuplicateReversalException.class);
         entityManager.clear();
 
         List<JournalEntryResponse> entries = ledgerService.getEntriesByReferenceId(orderId);

@@ -71,6 +71,8 @@ bnpl:
     export-batch-size: 50
     timeout-ms: 3000
     gost-signing-secret: ${BKI_GOST_SIGNING_SECRET:gost_mock_signing_key_218fz_2026}
+    max-retries: 5
+    retry-base-seconds: 60
 
 resilience4j:
   circuitbreaker:

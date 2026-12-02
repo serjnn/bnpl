@@ -10,11 +10,13 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.function.Supplier;
 
 @Service
@@ -25,7 +27,12 @@ public class EnvelopeEncryptionService {
     private static final int GCM_IV_BYTES = 12;
     private static final int GCM_TAG_BITS = 128;
 
-    public record EncryptedEnvelope(byte[] encryptedPiiBlob, byte[] encryptedDek, byte[] iv) {}
+    public record EncryptedEnvelope(
+            byte[] encryptedPiiBlob,
+            byte[] encryptedDek,
+            byte[] iv,
+            String kekVersion
+    ) {}
 
     private final PiiCryptoProperties properties;
     private final ObjectMapper objectMapper;
@@ -35,53 +42,54 @@ public class EnvelopeEncryptionService {
         this.properties = properties;
         this.objectMapper = objectMapper;
         this.secureRandom = new SecureRandom();
-        validateMasterKek(properties.masterKekBase64());
+        validateAllKeks(properties);
     }
 
     /**
-     * Encrypts PII using a fresh per-record 256-bit DEK (AES-256-GCM) and wraps the DEK with the Master KEK.
-     * Must be executed strictly outside database transactions.
+     * Encrypts PII using a fresh per-record 256-bit DEK (AES-256-GCM) with {@code userId} bound as AAD
+     * on both data encryption and DEK wrapping to prevent cross-row ciphertext swapping.
      */
-    public EncryptedEnvelope encrypt(PiiPayload payload) {
-        return encrypt(payload, this::generateRandomDek);
+    public EncryptedEnvelope encrypt(UUID userId, PiiPayload payload) {
+        return encrypt(userId, payload, this::generateRandomDek);
     }
 
-    EncryptedEnvelope encrypt(PiiPayload payload, Supplier<byte[]> dekSupplier) {
+    EncryptedEnvelope encrypt(UUID userId, PiiPayload payload, Supplier<byte[]> dekSupplier) {
         byte[] dekBytes = dekSupplier.get();
         byte[] plaintextBytes = null;
         byte[] kekBytes = null;
+        String activeVersion = properties.activeKekVersion();
 
         try {
+            if (userId == null) {
+                throw new IllegalArgumentException("userId must not be null for AAD binding");
+            }
             if (dekBytes == null || dekBytes.length != AES_256_KEY_BYTES) {
                 throw new IllegalArgumentException("DEK must be exactly 32 bytes (256-bit AES)");
             }
 
-            // FINTECH-CRITICAL: Envelope encryption with fresh random 12-byte IV per record ensures
-            // semantic security (identical PII encrypted twice yields distinct ciphertexts & IVs).
+            byte[] aad = userId.toString().getBytes(StandardCharsets.UTF_8);
             byte[] dataIv = new byte[GCM_IV_BYTES];
             secureRandom.nextBytes(dataIv);
 
             plaintextBytes = objectMapper.writeValueAsBytes(payload);
-            byte[] encryptedPiiBlob = aesGcmEncrypt(dekBytes, dataIv, plaintextBytes);
+            byte[] encryptedPiiBlob = aesGcmEncrypt(dekBytes, dataIv, plaintextBytes, aad);
 
-            kekBytes = decodeMasterKek();
+            kekBytes = decodeKek(activeVersion);
             byte[] wrapIv = new byte[GCM_IV_BYTES];
             secureRandom.nextBytes(wrapIv);
-            byte[] wrappedDekCiphertext = aesGcmEncrypt(kekBytes, wrapIv, dekBytes);
+            byte[] wrappedDekCiphertext = aesGcmEncrypt(kekBytes, wrapIv, dekBytes, aad);
 
             byte[] encryptedDek = ByteBuffer.allocate(GCM_IV_BYTES + wrappedDekCiphertext.length)
                     .put(wrapIv)
                     .put(wrappedDekCiphertext)
                     .array();
 
-            return new EncryptedEnvelope(encryptedPiiBlob, encryptedDek, dataIv);
+            return new EncryptedEnvelope(encryptedPiiBlob, encryptedDek, dataIv, activeVersion);
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {
             throw new IllegalStateException("Failed to envelope-encrypt PII payload", e);
         } finally {
-            // FINTECH-CRITICAL: Memory hygiene — overwrite raw DEK, KEK, and plaintext PII byte arrays
-            // immediately after encryption to reduce exposure in heap dumps or swap memory.
             wipe(dekBytes);
             wipe(plaintextBytes);
             wipe(kekBytes);
@@ -89,15 +97,22 @@ public class EnvelopeEncryptionService {
     }
 
     /**
-     * Unwraps the per-record DEK using the Master KEK and decrypts the AES-256-GCM PII blob.
+     * Unwraps the per-record DEK using the record's {@code kekVersion} and verifies {@code userId} AAD.
      * Must be executed strictly outside database transactions.
      */
-    public PiiPayload decrypt(byte[] encryptedPiiBlob, byte[] encryptedDek, byte[] dataIv) {
+    public PiiPayload decrypt(UUID userId,
+                              String kekVersion,
+                              byte[] encryptedPiiBlob,
+                              byte[] encryptedDek,
+                              byte[] dataIv) {
         byte[] kekBytes = null;
         byte[] dekBytes = null;
         byte[] plaintextBytes = null;
 
         try {
+            if (userId == null) {
+                throw new IllegalArgumentException("userId must not be null for AAD verification");
+            }
             if (encryptedDek == null || encryptedDek.length <= GCM_IV_BYTES) {
                 throw new IllegalArgumentException("Invalid encrypted DEK payload");
             }
@@ -105,12 +120,14 @@ public class EnvelopeEncryptionService {
                 throw new IllegalArgumentException("Invalid GCM IV length");
             }
 
+            byte[] aad = userId.toString().getBytes(StandardCharsets.UTF_8);
             byte[] wrapIv = Arrays.copyOfRange(encryptedDek, 0, GCM_IV_BYTES);
             byte[] wrappedDekCiphertext = Arrays.copyOfRange(encryptedDek, GCM_IV_BYTES, encryptedDek.length);
 
-            kekBytes = decodeMasterKek();
-            dekBytes = aesGcmDecrypt(kekBytes, wrapIv, wrappedDekCiphertext);
-            plaintextBytes = aesGcmDecrypt(dekBytes, dataIv, encryptedPiiBlob);
+            String effectiveVersion = (kekVersion == null || kekVersion.isBlank()) ? "v1" : kekVersion;
+            kekBytes = decodeKek(effectiveVersion);
+            dekBytes = aesGcmDecrypt(kekBytes, wrapIv, wrappedDekCiphertext, aad);
+            plaintextBytes = aesGcmDecrypt(dekBytes, dataIv, encryptedPiiBlob, aad);
 
             return objectMapper.readValue(plaintextBytes, PiiPayload.class);
         } catch (RuntimeException e) {
@@ -118,17 +135,12 @@ public class EnvelopeEncryptionService {
         } catch (Exception e) {
             throw new IllegalStateException("Failed to decrypt PII envelope", e);
         } finally {
-            // FINTECH-CRITICAL: Memory hygiene — zero out unwrapped DEK, KEK, and decrypted PII bytes
-            // immediately after deserialization so raw keys and sensitive attributes do not linger in RAM.
             wipe(dekBytes);
             wipe(plaintextBytes);
             wipe(kekBytes);
         }
     }
 
-    /**
-     * Computes deterministic HMAC-SHA256 blind index for O(1) equality lookups without decrypting records.
-     */
     public String computePassportBlindHash(String rawPassport) {
         String normalized = rawPassport.replaceAll("[\\s-]", "").toUpperCase(Locale.ROOT);
         return HmacUtils.computeHmacHex(normalized, properties.blindIndexPepper());
@@ -158,8 +170,15 @@ public class EnvelopeEncryptionService {
         return dek;
     }
 
-    private byte[] decodeMasterKek() {
-        byte[] decoded = Base64.getDecoder().decode(properties.masterKekBase64());
+    private byte[] decodeKek(String kekVersion) {
+        String base64 = properties.kekRing().get(kekVersion);
+        if (base64 == null && (kekVersion.equals(properties.activeKekVersion()) || "v1".equals(kekVersion))) {
+            base64 = properties.masterKekBase64();
+        }
+        if (base64 == null || base64.isBlank()) {
+            throw new IllegalStateException("Unknown KEK version: " + kekVersion);
+        }
+        byte[] decoded = Base64.getDecoder().decode(base64);
         if (decoded.length != AES_256_KEY_BYTES) {
             wipe(decoded);
             throw new IllegalStateException("Master KEK must decode to 32 bytes (256-bit AES)");
@@ -167,29 +186,38 @@ public class EnvelopeEncryptionService {
         return decoded;
     }
 
-    private void validateMasterKek(String kekBase64) {
-        byte[] decoded = null;
+    private void validateAllKeks(PiiCryptoProperties props) {
+        byte[] primary = null;
         try {
-            decoded = Base64.getDecoder().decode(kekBase64);
-            if (decoded.length != AES_256_KEY_BYTES) {
-                throw new IllegalStateException("Master KEK must decode to 32 bytes (256-bit AES)");
-            }
+            primary = decodeKek(props.activeKekVersion());
         } finally {
-            wipe(decoded);
+            wipe(primary);
+        }
+        for (String version : props.kekRing().keySet()) {
+            byte[] ringKey = null;
+            try {
+                ringKey = decodeKek(version);
+            } finally {
+                wipe(ringKey);
+            }
         }
     }
 
-    private byte[] aesGcmEncrypt(byte[] keyBytes, byte[] iv, byte[] plaintext) throws GeneralSecurityException {
+    private byte[] aesGcmEncrypt(byte[] keyBytes, byte[] iv, byte[] plaintext, byte[] aad)
+            throws GeneralSecurityException {
         Cipher cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION);
         SecretKeySpec keySpec = new SecretKeySpec(keyBytes, "AES");
         cipher.init(Cipher.ENCRYPT_MODE, keySpec, new GCMParameterSpec(GCM_TAG_BITS, iv));
+        cipher.updateAAD(aad);
         return cipher.doFinal(plaintext);
     }
 
-    private byte[] aesGcmDecrypt(byte[] keyBytes, byte[] iv, byte[] ciphertext) throws GeneralSecurityException {
+    private byte[] aesGcmDecrypt(byte[] keyBytes, byte[] iv, byte[] ciphertext, byte[] aad)
+            throws GeneralSecurityException {
         Cipher cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION);
         SecretKeySpec keySpec = new SecretKeySpec(keyBytes, "AES");
         cipher.init(Cipher.DECRYPT_MODE, keySpec, new GCMParameterSpec(GCM_TAG_BITS, iv));
+        cipher.updateAAD(aad);
         return cipher.doFinal(ciphertext);
     }
 

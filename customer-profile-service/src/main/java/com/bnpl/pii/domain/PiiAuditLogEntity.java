@@ -30,6 +30,15 @@ public class PiiAuditLogEntity implements Persistable<UUID> {
     @Column(name = "reason", nullable = false, updatable = false, length = 255)
     private String reason;
 
+    @Column(name = "outcome", nullable = false, updatable = false, length = 32)
+    private String outcome;
+
+    @Column(name = "trace_id", updatable = false, length = 128)
+    private String traceId;
+
+    @Column(name = "client_ip", updatable = false, length = 64)
+    private String clientIp;
+
     @Column(name = "accessed_at", nullable = false, updatable = false)
     private Instant accessedAt;
 
@@ -44,11 +53,17 @@ public class PiiAuditLogEntity implements Persistable<UUID> {
                               UUID userId,
                               String accessorService,
                               String reason,
+                              String outcome,
+                              String traceId,
+                              String clientIp,
                               Instant accessedAt) {
         this.id = Objects.requireNonNull(id, "id must not be null");
         this.userId = Objects.requireNonNull(userId, "userId must not be null");
         this.accessorService = Objects.requireNonNull(accessorService, "accessorService must not be null");
         this.reason = Objects.requireNonNull(reason, "reason must not be null");
+        this.outcome = Objects.requireNonNull(outcome, "outcome must not be null");
+        this.traceId = traceId;
+        this.clientIp = clientIp;
         this.accessedAt = Objects.requireNonNull(accessedAt, "accessedAt must not be null");
     }
 
@@ -78,6 +93,18 @@ public class PiiAuditLogEntity implements Persistable<UUID> {
 
     public String getReason() {
         return reason;
+    }
+
+    public String getOutcome() {
+        return outcome;
+    }
+
+    public String getTraceId() {
+        return traceId;
+    }
+
+    public String getClientIp() {
+        return clientIp;
     }
 
     public Instant getAccessedAt() {

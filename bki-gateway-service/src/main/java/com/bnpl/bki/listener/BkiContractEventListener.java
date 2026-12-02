@@ -1,6 +1,7 @@
 package com.bnpl.bki.listener;
 
 import com.bnpl.bki.domain.BkiEventType;
+import com.bnpl.bki.dto.BkiContractIssuedPayload;
 import com.bnpl.bki.service.BkiQueueTransactionService;
 import com.bnpl.common.constants.EventTypes;
 import com.bnpl.common.constants.KafkaTopics;
@@ -101,8 +102,15 @@ public class BkiContractEventListener {
             OrderAuthorizedEvent event = parsed.payload();
             UUID eventId = resolveIssuedEventId(parsed.eventId(), event);
             log.info("BKI gateway received ORDER_AUTHORIZED event {} for order {}", eventId, event.orderId());
+            BkiContractIssuedPayload pciFreePayload = new BkiContractIssuedPayload(
+                    event.orderId(),
+                    event.userId(),
+                    event.totalAmount(),
+                    event.currency(),
+                    event.createdAt()
+            );
             queueTransactionService.enqueueEvent(
-                    eventId, event.orderId(), event.userId(), BkiEventType.CONTRACT_ISSUED, event);
+                    eventId, event.orderId(), event.userId(), BkiEventType.CONTRACT_ISSUED, pciFreePayload);
         });
     }
 

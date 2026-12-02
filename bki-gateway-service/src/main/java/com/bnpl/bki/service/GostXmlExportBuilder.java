@@ -56,6 +56,18 @@ public class GostXmlExportBuilder {
     }
 
     /**
+     * Builds the signed XML payload, full GOST digest, and redacted diagnostic summary.
+     */
+    public SignedExportArtifact buildExportArtifact(BkiExportQueueEntity item, CustomerPiiResponse pii) {
+        String signedXml = buildSignedXmlPackage(item, pii);
+        String gostDigest = HmacUtils.computeHmacHex(signedXml, properties.gostSigningSecret());
+        String summary = String.format(
+                "218FZ_XML_PACKAGE[queueId=%s, contractId=%s, eventType=%s, phoneMasked=%s, gostDigest=%s]",
+                item.getId(), item.getContractId(), item.getEventType(), pii.phoneMasked(), gostDigest.substring(0, 16));
+        return new SignedExportArtifact(signedXml, gostDigest, summary);
+    }
+
+    /**
      * Redacts raw PII from XML preview strings before logging or returning diagnostics.
      */
     public String buildSafeSummary(BkiExportQueueEntity item, CustomerPiiResponse pii, String signedXml) {
@@ -63,6 +75,8 @@ public class GostXmlExportBuilder {
         return String.format("218FZ_XML_PACKAGE[queueId=%s, contractId=%s, eventType=%s, phoneMasked=%s, gostDigest=%s]",
                 item.getId(), item.getContractId(), item.getEventType(), pii.phoneMasked(), signatureHash.substring(0, 16));
     }
+
+    public record SignedExportArtifact(String signedXml, String gostDigest, String safeSummary) {}
 
     private static String escapeXml(String input) {
         if (input == null) {

@@ -1,20 +1,22 @@
 package com.bnpl.pii.service;
 
+import com.bnpl.common.web.CorrelationConstants;
 import com.bnpl.pii.domain.CustomerProfileEntity;
 import com.bnpl.pii.dto.CreateProfileRequest;
 import com.bnpl.pii.dto.DecryptedPiiResponse;
 import com.bnpl.pii.dto.PiiAuditLogResponse;
 import com.bnpl.pii.dto.PiiPayload;
+import com.bnpl.pii.dto.ProfileLookupRequest;
 import com.bnpl.pii.dto.ProfileLookupResponse;
-import com.bnpl.pii.repository.CustomerProfileRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.stereotype.Service;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -24,46 +26,23 @@ public class CustomerProfileService {
 
     private final EnvelopeEncryptionService encryptionService;
     private final CustomerProfileTransactionService transactionService;
-    private final CustomerProfileRepository profileRepository;
     private final Clock clock;
 
     public CustomerProfileService(EnvelopeEncryptionService encryptionService,
                                   CustomerProfileTransactionService transactionService,
-                                  CustomerProfileRepository profileRepository,
                                   Clock clock) {
         this.encryptionService = encryptionService;
         this.transactionService = transactionService;
-        this.profileRepository = profileRepository;
         this.clock = clock;
     }
 
-    /**
-     * Encrypts customer PII strictly outside @Transactional and persists the encrypted vault record.
-     */
     public ProfileLookupResponse createProfile(CreateProfileRequest request) {
-        Optional<CustomerProfileEntity> existing = profileRepository.findById(request.userId());
-        if (existing.isPresent()) {
-            log.info("Customer profile already exists for userId={}, phoneMasked={}",
-                    request.userId(), existing.get().getPhoneMasked());
-            return CustomerProfileTransactionService.toLookupResponse(existing.get());
-        }
-
         // Crypto & blind hashing strictly outside @Transactional
         String phoneMasked = encryptionService.maskPhone(request.phone());
         String passportBlindHash = encryptionService.computePassportBlindHash(request.passportNumber());
         String snilsBlindHash = encryptionService.computeSnilsBlindHash(request.snils());
-
-        PiiPayload payload = new PiiPayload(
-                request.fullName(),
-                request.passportNumber(),
-                request.snils(),
-                request.inn(),
-                request.phone(),
-                request.birthDate(),
-                request.registrationAddress(),
-                request.monthlyIncome()
-        );
-        EnvelopeEncryptionService.EncryptedEnvelope envelope = encryptionService.encrypt(payload);
+        EnvelopeEncryptionService.EncryptedEnvelope envelope =
+                encryptionService.encrypt(request.userId(), toPayload(request));
 
         CustomerProfileEntity entity = new CustomerProfileEntity(
                 request.userId(),
@@ -73,38 +52,124 @@ public class CustomerProfileService {
                 envelope.encryptedPiiBlob(),
                 envelope.encryptedDek(),
                 envelope.iv(),
+                envelope.kekVersion(),
                 Instant.now(clock)
         );
 
-        CustomerProfileEntity saved = transactionService.saveProfile(entity);
-        // Never log raw PII fields
-        log.info("Stored encrypted PII profile for userId={}, phoneMasked={}", saved.getUserId(), saved.getPhoneMasked());
+        CustomerProfileEntity saved = transactionService.saveProfileAtomically(entity);
+        log.info("Stored encrypted PII profile for userId={}, phoneMasked={}, kekVersion={}",
+                saved.getUserId(), saved.getPhoneMasked(), saved.getKekVersion());
         return CustomerProfileTransactionService.toLookupResponse(saved);
     }
 
-    /**
-     * Audits the PII access inside a short DB transaction, then decrypts the envelope strictly outside @Transactional.
-     */
-    public DecryptedPiiResponse getDecryptedPii(UUID userId, String accessorService, String reason) {
-        if (accessorService == null || accessorService.isBlank()) {
-            throw new IllegalArgumentException("X-Caller-Service header is required for PII access");
+    public ProfileLookupResponse updateProfile(UUID userId, CreateProfileRequest request) {
+        if (!userId.equals(request.userId())) {
+            throw new IllegalArgumentException("Path userId must match body userId");
         }
-        String effectiveReason = (reason == null || reason.isBlank()) ? "INTERNAL_SERVICE_READ" : reason;
+        String phoneMasked = encryptionService.maskPhone(request.phone());
+        String passportBlindHash = encryptionService.computePassportBlindHash(request.passportNumber());
+        String snilsBlindHash = encryptionService.computeSnilsBlindHash(request.snils());
+        EnvelopeEncryptionService.EncryptedEnvelope envelope =
+                encryptionService.encrypt(userId, toPayload(request));
 
-        // Short Tx: read ciphertext + durably insert audit log
+        CustomerProfileEntity updated = transactionService.updateProfileAtomically(
+                userId,
+                phoneMasked,
+                passportBlindHash,
+                snilsBlindHash,
+                envelope.encryptedPiiBlob(),
+                envelope.encryptedDek(),
+                envelope.iv(),
+                envelope.kekVersion()
+        );
+        return CustomerProfileTransactionService.toLookupResponse(updated);
+    }
+
+    public void eraseProfile(UUID userId, String accessorService, String reason, String clientIp) {
+        String caller = requireCallerService(accessorService);
+        String effectiveReason = (reason == null || reason.isBlank()) ? "152_FZ_ERASURE" : reason.trim();
+        transactionService.deleteProfileWithAudit(userId, caller, effectiveReason, resolveTraceId(), clientIp);
+    }
+
+    public DecryptedPiiResponse getDecryptedPii(UUID userId,
+                                                String accessorService,
+                                                String reason,
+                                                String clientIp) {
+        String caller = requireCallerService(accessorService);
+        String effectiveReason = (reason == null || reason.isBlank()) ? "INTERNAL_SERVICE_READ" : reason.trim();
+
         CustomerProfileEntity entity = transactionService.loadProfileAndWriteAudit(
-                userId, accessorService.trim(), effectiveReason.trim());
+                userId, caller, effectiveReason, resolveTraceId(), clientIp);
 
-        // Crypto strictly outside @Transactional
         PiiPayload payload = encryptionService.decrypt(
+                entity.getUserId(),
+                entity.getKekVersion(),
                 entity.getEncryptedPiiBlob(),
                 entity.getEncryptedDek(),
                 entity.getIv()
         );
 
         log.info("Decrypted PII profile for userId={} accessed by service={} reason={}",
-                userId, accessorService, effectiveReason);
+                userId, caller, effectiveReason);
+        return toDecryptedResponse(entity, payload);
+    }
 
+    public List<DecryptedPiiResponse> getDecryptedPiiBatch(List<UUID> userIds,
+                                                           String accessorService,
+                                                           String reason,
+                                                           String clientIp) {
+        String caller = requireCallerService(accessorService);
+        String effectiveReason = (reason == null || reason.isBlank())
+                ? "218_FZ_BKI_BATCH_EXPORT"
+                : reason.trim();
+        List<UUID> distinctIds = userIds.stream().distinct().toList();
+
+        List<CustomerProfileEntity> entities = transactionService.loadProfilesBatchAndWriteAudit(
+                distinctIds, caller, effectiveReason, resolveTraceId(), clientIp);
+
+        List<DecryptedPiiResponse> result = new ArrayList<>(entities.size());
+        for (CustomerProfileEntity entity : entities) {
+            PiiPayload payload = encryptionService.decrypt(
+                    entity.getUserId(),
+                    entity.getKekVersion(),
+                    entity.getEncryptedPiiBlob(),
+                    entity.getEncryptedDek(),
+                    entity.getIv()
+            );
+            result.add(toDecryptedResponse(entity, payload));
+        }
+        return result;
+    }
+
+    public ProfileLookupResponse lookup(ProfileLookupRequest request) {
+        if (request.passportNumber() != null && !request.passportNumber().isBlank()) {
+            String blindHash = encryptionService.computePassportBlindHash(request.passportNumber());
+            log.info("Performing O(1) passport blind-index lookup");
+            return transactionService.findByPassportBlindHash(blindHash);
+        }
+        String blindHash = encryptionService.computeSnilsBlindHash(request.snils());
+        log.info("Performing O(1) SNILS blind-index lookup");
+        return transactionService.findBySnilsBlindHash(blindHash);
+    }
+
+    public List<PiiAuditLogResponse> getAuditLogs(UUID userId, Instant lastAccessedAt, UUID lastId, int limit) {
+        return transactionService.getAuditLogs(userId, lastAccessedAt, lastId, limit);
+    }
+
+    private static PiiPayload toPayload(CreateProfileRequest request) {
+        return new PiiPayload(
+                request.fullName(),
+                request.passportNumber(),
+                request.snils(),
+                request.inn(),
+                request.phone(),
+                request.birthDate(),
+                request.registrationAddress(),
+                request.monthlyIncome()
+        );
+    }
+
+    private static DecryptedPiiResponse toDecryptedResponse(CustomerProfileEntity entity, PiiPayload payload) {
         return new DecryptedPiiResponse(
                 entity.getUserId(),
                 payload.fullName(),
@@ -120,24 +185,18 @@ public class CustomerProfileService {
         );
     }
 
-    /**
-     * Performs O(1) lookup via HMAC-SHA256 blind index without decrypting any PII blob.
-     */
-    public ProfileLookupResponse lookup(String passport, String snils) {
-        if (passport != null && !passport.isBlank()) {
-            String blindHash = encryptionService.computePassportBlindHash(passport);
-            log.info("Performing O(1) passport blind-index lookup");
-            return transactionService.findByPassportBlindHash(blindHash);
+    private static String requireCallerService(String accessorService) {
+        if (accessorService == null || accessorService.isBlank()) {
+            throw new IllegalArgumentException("X-Caller-Service header is required for PII access");
         }
-        if (snils != null && !snils.isBlank()) {
-            String blindHash = encryptionService.computeSnilsBlindHash(snils);
-            log.info("Performing O(1) SNILS blind-index lookup");
-            return transactionService.findBySnilsBlindHash(blindHash);
-        }
-        throw new IllegalArgumentException("Either passport or snils query parameter must be provided");
+        return accessorService.trim();
     }
 
-    public List<PiiAuditLogResponse> getAuditLogs(UUID userId) {
-        return transactionService.getAuditLogs(userId);
+    private static String resolveTraceId() {
+        String traceId = MDC.get(CorrelationConstants.TRACE_ID_MDC_KEY);
+        if (traceId == null || traceId.isBlank()) {
+            traceId = MDC.get(CorrelationConstants.CORRELATION_ID_MDC_KEY);
+        }
+        return traceId;
     }
 }

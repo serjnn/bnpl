@@ -5,8 +5,12 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PostPersist;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import jakarta.persistence.Version;
+import org.springframework.data.domain.Persistable;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -15,7 +19,7 @@ import java.util.UUID;
 
 @Entity
 @Table(name = "reconciliation_quarantine", schema = "ledger_schema")
-public class ReconciliationQuarantineEntity {
+public class ReconciliationQuarantineEntity implements Persistable<UUID> {
 
     @Id
     @Column(name = "id", nullable = false, updatable = false)
@@ -37,6 +41,15 @@ public class ReconciliationQuarantineEntity {
     @Column(name = "status", nullable = false, length = 32)
     private QuarantineStatus status;
 
+    @Column(name = "resolved_by", length = 128)
+    private String resolvedBy;
+
+    @Column(name = "resolution_notes", length = 512)
+    private String resolutionNotes;
+
+    @Column(name = "resolved_at")
+    private Instant resolvedAt;
+
     @Version
     @Column(name = "version", nullable = false)
     private Long version;
@@ -44,7 +57,11 @@ public class ReconciliationQuarantineEntity {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    @Transient
+    private boolean newEntity = true;
+
     protected ReconciliationQuarantineEntity() {
+        this.newEntity = false;
     }
 
     public ReconciliationQuarantineEntity(UUID id,
@@ -64,10 +81,28 @@ public class ReconciliationQuarantineEntity {
         this.version = 0L;
     }
 
-    public void markResolved() {
-        this.status = QuarantineStatus.RESOLVED;
+    @PostPersist
+    @PostLoad
+    void markNotNew() {
+        this.newEntity = false;
     }
 
+    @Override
+    public boolean isNew() {
+        return newEntity;
+    }
+
+    public void resolve(String resolvedBy, String notes, Instant now) {
+        if (this.status == QuarantineStatus.RESOLVED) {
+            return;
+        }
+        this.status = QuarantineStatus.RESOLVED;
+        this.resolvedBy = Objects.requireNonNull(resolvedBy, "resolvedBy must not be null");
+        this.resolutionNotes = Objects.requireNonNull(notes, "notes must not be null");
+        this.resolvedAt = Objects.requireNonNull(now, "now must not be null");
+    }
+
+    @Override
     public UUID getId() {
         return id;
     }
@@ -90,6 +125,18 @@ public class ReconciliationQuarantineEntity {
 
     public QuarantineStatus getStatus() {
         return status;
+    }
+
+    public String getResolvedBy() {
+        return resolvedBy;
+    }
+
+    public String getResolutionNotes() {
+        return resolutionNotes;
+    }
+
+    public Instant getResolvedAt() {
+        return resolvedAt;
     }
 
     public Long getVersion() {

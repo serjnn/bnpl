@@ -4,6 +4,7 @@ import com.bnpl.common.events.OrderAuthorizedEvent;
 import com.bnpl.common.events.PaymentSettledEvent;
 import com.bnpl.ledger.config.LedgerProperties;
 import com.bnpl.ledger.domain.AccountType;
+import com.bnpl.ledger.domain.DuplicateReversalException;
 import com.bnpl.ledger.domain.EntryStatus;
 import com.bnpl.ledger.domain.JournalEntryEntity;
 import com.bnpl.ledger.domain.LedgerAccountCodes;
@@ -86,7 +87,7 @@ class DoubleEntryLedgerServiceTest {
 
         lenient().when(accountRepository.findAll())
                 .thenReturn(List.of(receivables, merchantPayable, mdrFee, acquiringClearing));
-        lenient().when(journalEntryRepository.save(any(JournalEntryEntity.class)))
+        lenient().when(journalEntryRepository.saveAndFlush(any(JournalEntryEntity.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
     }
 
@@ -183,16 +184,21 @@ class DoubleEntryLedgerServiceTest {
         original.addLine(new LedgerLineEntity(UUID.randomUUID(), receivables, LineDirection.CREDIT, new BigDecimal("25.00")));
 
         when(journalEntryRepository.findByIdWithLines(entryId)).thenReturn(Optional.of(original));
+        when(journalEntryRepository.existsByReversedEntryId(entryId)).thenReturn(false).thenReturn(true);
 
         JournalEntryEntity reversal = ledgerService.reverseJournalEntry(entryId);
 
         assertThat(original.getStatus()).isEqualTo(EntryStatus.POSTED);
         assertThat(reversal.getId()).isNotEqualTo(original.getId());
         assertThat(reversal.getStatus()).isEqualTo(EntryStatus.REVERSED);
+        assertThat(reversal.getReversedEntryId()).isEqualTo(entryId);
         assertThat(reversal.getEventType()).isEqualTo("REVERSAL_PAYMENT_SETTLED");
         assertThat(reversal.getLines()).hasSize(2);
         assertThat(reversal.getLines().get(0).getDirection()).isEqualTo(LineDirection.CREDIT);
         assertThat(reversal.getLines().get(1).getDirection()).isEqualTo(LineDirection.DEBIT);
+
+        assertThatThrownBy(() -> ledgerService.reverseJournalEntry(entryId))
+                .isInstanceOf(DuplicateReversalException.class);
     }
 
     private BigDecimal sumByDirection(List<LedgerLineEntity> lines, LineDirection direction) {

@@ -12,5 +12,10 @@ public record BkiQueueItemResponse(
         UUID userId,
         BkiEventType eventType,
         ExportStatus status,
+        int retryCount,
+        Instant nextAttemptAt,
+        UUID exportBatchId,
+        String gostDigest,
+        Instant exportedAt,
         Instant createdAt
 ) {}

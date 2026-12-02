@@ -14,6 +14,8 @@ import java.util.UUID;
 @Repository
 public interface JournalEntryRepository extends JpaRepository<JournalEntryEntity, UUID> {
 
+    boolean existsByReversedEntryId(UUID reversedEntryId);
+
     @Query("SELECT DISTINCT je FROM JournalEntryEntity je " +
            "JOIN FETCH je.lines l " +
            "JOIN FETCH l.account " +

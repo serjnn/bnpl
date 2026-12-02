@@ -1,5 +1,6 @@
 package com.bnpl.bki.service;
 
+import com.bnpl.bki.config.BkiProperties;
 import com.bnpl.bki.domain.BkiEventType;
 import com.bnpl.bki.domain.BkiExportQueueEntity;
 import com.bnpl.bki.domain.ExportStatus;
@@ -27,15 +28,18 @@ public class BkiQueueTransactionService {
     private final BkiExportQueueRepository queueRepository;
     private final ProcessedEventRepository processedEventRepository;
     private final ObjectMapper objectMapper;
+    private final BkiProperties properties;
     private final Clock clock;
 
     public BkiQueueTransactionService(BkiExportQueueRepository queueRepository,
                                       ProcessedEventRepository processedEventRepository,
                                       ObjectMapper objectMapper,
+                                      BkiProperties properties,
                                       Clock clock) {
         this.queueRepository = queueRepository;
         this.processedEventRepository = processedEventRepository;
         this.objectMapper = objectMapper;
+        this.properties = properties;
         this.clock = clock;
     }
 
@@ -48,8 +52,6 @@ public class BkiQueueTransactionService {
                                              UUID userId,
                                              BkiEventType eventType,
                                              Object payloadObject) {
-        // FINTECH-CRITICAL: Inbox / Idempotent Consumption — claimEvent prevents duplicate BKI
-        // credit-history submissions if Kafka redelivers a contract event.
         Instant now = Instant.now(clock);
         if (processedEventRepository.claimEvent(eventId, now) == 0) {
             log.info("Skipping duplicate BKI event {} ({}) for contract {}", eventId, eventType, contractId);
@@ -74,40 +76,63 @@ public class BkiQueueTransactionService {
     }
 
     @Transactional(readOnly = true)
-    public List<BkiExportQueueEntity> fetchPendingBatch(UUID lastSeenId, int batchSize) {
+    public List<BkiExportQueueEntity> fetchDuePendingBatch(UUID lastSeenId, Instant now, int batchSize) {
         PageRequest pageRequest = PageRequest.of(0, batchSize);
         return (lastSeenId == null)
-                ? queueRepository.findFirstPendingBatch(ExportStatus.PENDING, pageRequest)
-                : queueRepository.findNextPendingBatch(ExportStatus.PENDING, lastSeenId, pageRequest);
+                ? queueRepository.findFirstDuePendingBatch(ExportStatus.PENDING, now, pageRequest)
+                : queueRepository.findNextDuePendingBatch(ExportStatus.PENDING, now, lastSeenId, pageRequest);
     }
 
     @Transactional
-    public void markExported(UUID queueItemId) {
+    public void markExported(UUID queueItemId, UUID exportBatchId, String gostDigest, Instant exportedAt) {
         queueRepository.findById(queueItemId).ifPresent(item -> {
-            item.markExported();
+            item.markExported(exportBatchId, gostDigest, exportedAt);
             queueRepository.saveAndFlush(item);
         });
     }
 
     @Transactional
-    public void markFailed(UUID queueItemId) {
+    public void recordExportFailure(UUID queueItemId, String errorMessage) {
+        Instant now = Instant.now(clock);
         queueRepository.findById(queueItemId).ifPresent(item -> {
-            item.markFailed();
+            item.recordExportFailure(errorMessage, now, properties.maxRetries(), properties.retryBaseSeconds());
             queueRepository.saveAndFlush(item);
         });
     }
 
     @Transactional(readOnly = true)
-    public List<BkiQueueItemResponse> listQueue() {
-        return queueRepository.findAllByOrderByCreatedAtDesc().stream()
-                .map(e -> new BkiQueueItemResponse(
-                        e.getId(),
-                        e.getContractId(),
-                        e.getUserId(),
-                        e.getEventType(),
-                        e.getStatus(),
-                        e.getCreatedAt()
-                ))
-                .toList();
+    public List<BkiQueueItemResponse> listQueue(ExportStatus status,
+                                                Instant lastCreatedAt,
+                                                UUID lastId,
+                                                int limit) {
+        int clampedLimit = Math.max(1, Math.min(limit, 200));
+        PageRequest page = PageRequest.of(0, clampedLimit);
+        List<BkiExportQueueEntity> rows;
+        if (status == null) {
+            rows = (lastCreatedAt == null || lastId == null)
+                    ? queueRepository.findFirstQueuePage(page)
+                    : queueRepository.findNextQueuePage(lastCreatedAt, lastId, page);
+        } else {
+            rows = (lastCreatedAt == null || lastId == null)
+                    ? queueRepository.findFirstQueuePageByStatus(status, page)
+                    : queueRepository.findNextQueuePageByStatus(status, lastCreatedAt, lastId, page);
+        }
+        return rows.stream().map(BkiQueueTransactionService::toResponse).toList();
+    }
+
+    private static BkiQueueItemResponse toResponse(BkiExportQueueEntity e) {
+        return new BkiQueueItemResponse(
+                e.getId(),
+                e.getContractId(),
+                e.getUserId(),
+                e.getEventType(),
+                e.getStatus(),
+                e.getRetryCount(),
+                e.getNextAttemptAt(),
+                e.getExportBatchId(),
+                e.getGostDigest(),
+                e.getExportedAt(),
+                e.getCreatedAt()
+        );
     }
 }

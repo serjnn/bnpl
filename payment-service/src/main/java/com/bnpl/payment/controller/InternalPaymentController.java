@@ -9,10 +9,13 @@ import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -23,9 +26,11 @@ import java.util.UUID;
 public class InternalPaymentController {
 
     private final PaymentIntentRepository paymentIntentRepository;
+    private final Clock clock;
 
-    public InternalPaymentController(PaymentIntentRepository paymentIntentRepository) {
+    public InternalPaymentController(PaymentIntentRepository paymentIntentRepository, Clock clock) {
         this.paymentIntentRepository = paymentIntentRepository;
+        this.clock = clock;
     }
 
     /**
@@ -48,5 +53,16 @@ public class InternalPaymentController {
                     : paymentIntentRepository.findNextSettledOrderBatch(lastSeenOrderId, pageRequest);
         }
         return ResponseEntity.ok(batch);
+    }
+
+    @PostMapping("/settled-orders/lookup")
+    public ResponseEntity<List<SettledOrderSummary>> lookupSettledOrders(
+            @RequestBody List<UUID> orderIds,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant asOf) {
+        if (orderIds == null || orderIds.isEmpty()) {
+            return ResponseEntity.ok(List.of());
+        }
+        Instant cutoff = asOf != null ? asOf : Instant.now(clock);
+        return ResponseEntity.ok(paymentIntentRepository.findSettledOrderSummariesByOrderIdsAsOf(orderIds, cutoff));
     }
 }

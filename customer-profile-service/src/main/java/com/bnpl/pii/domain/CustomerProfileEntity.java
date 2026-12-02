@@ -40,9 +40,15 @@ public class CustomerProfileEntity implements Persistable<UUID> {
     @Column(name = "iv", nullable = false, columnDefinition = "BYTEA")
     private byte[] iv;
 
+    @Column(name = "kek_version", nullable = false, length = 32)
+    private String kekVersion;
+
     @Version
     @Column(name = "version", nullable = false)
     private Long version;
+
+    @Column(name = "updated_at")
+    private Instant updatedAt;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -62,6 +68,19 @@ public class CustomerProfileEntity implements Persistable<UUID> {
                                  byte[] encryptedDek,
                                  byte[] iv,
                                  Instant createdAt) {
+        this(userId, phoneMasked, passportBlindHash, snilsBlindHash,
+                encryptedPiiBlob, encryptedDek, iv, "v1", createdAt);
+    }
+
+    public CustomerProfileEntity(UUID userId,
+                                 String phoneMasked,
+                                 String passportBlindHash,
+                                 String snilsBlindHash,
+                                 byte[] encryptedPiiBlob,
+                                 byte[] encryptedDek,
+                                 byte[] iv,
+                                 String kekVersion,
+                                 Instant createdAt) {
         this.userId = Objects.requireNonNull(userId, "userId must not be null");
         this.phoneMasked = Objects.requireNonNull(phoneMasked, "phoneMasked must not be null");
         this.passportBlindHash = Objects.requireNonNull(passportBlindHash, "passportBlindHash must not be null");
@@ -69,7 +88,9 @@ public class CustomerProfileEntity implements Persistable<UUID> {
         this.encryptedPiiBlob = Objects.requireNonNull(encryptedPiiBlob, "encryptedPiiBlob must not be null");
         this.encryptedDek = Objects.requireNonNull(encryptedDek, "encryptedDek must not be null");
         this.iv = Objects.requireNonNull(iv, "iv must not be null");
+        this.kekVersion = Objects.requireNonNull(kekVersion, "kekVersion must not be null");
         this.createdAt = Objects.requireNonNull(createdAt, "createdAt must not be null");
+        this.updatedAt = this.createdAt;
         this.version = 0L;
     }
 
@@ -87,6 +108,24 @@ public class CustomerProfileEntity implements Persistable<UUID> {
     @Override
     public boolean isNew() {
         return newEntity;
+    }
+
+    public void updateEncryptedProfile(String phoneMasked,
+                                       String passportBlindHash,
+                                       String snilsBlindHash,
+                                       byte[] encryptedPiiBlob,
+                                       byte[] encryptedDek,
+                                       byte[] iv,
+                                       String kekVersion,
+                                       Instant now) {
+        this.phoneMasked = Objects.requireNonNull(phoneMasked);
+        this.passportBlindHash = Objects.requireNonNull(passportBlindHash);
+        this.snilsBlindHash = Objects.requireNonNull(snilsBlindHash);
+        this.encryptedPiiBlob = Objects.requireNonNull(encryptedPiiBlob);
+        this.encryptedDek = Objects.requireNonNull(encryptedDek);
+        this.iv = Objects.requireNonNull(iv);
+        this.kekVersion = Objects.requireNonNull(kekVersion);
+        this.updatedAt = Objects.requireNonNull(now);
     }
 
     public UUID getUserId() {
@@ -117,8 +156,16 @@ public class CustomerProfileEntity implements Persistable<UUID> {
         return iv;
     }
 
+    public String getKekVersion() {
+        return kekVersion;
+    }
+
     public Long getVersion() {
         return version;
+    }
+
+    public Instant getUpdatedAt() {
+        return updatedAt;
     }
 
     public Instant getCreatedAt() {

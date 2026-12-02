@@ -2,7 +2,9 @@ package com.bnpl.ledger.service;
 
 import com.bnpl.common.events.OrderAuthorizedEvent;
 import com.bnpl.common.events.PaymentSettledEvent;
+import com.bnpl.common.money.InstallmentPlanCalculator;
 import com.bnpl.ledger.config.LedgerProperties;
+import com.bnpl.ledger.domain.DuplicateReversalException;
 import com.bnpl.ledger.domain.EntryStatus;
 import com.bnpl.ledger.domain.JournalEntryEntity;
 import com.bnpl.ledger.domain.LedgerAccountCodes;
@@ -19,6 +21,7 @@ import com.bnpl.ledger.repository.LedgerLineRepository;
 import com.bnpl.ledger.repository.ProcessedEventRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -30,7 +33,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.stream.Collectors;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Service
 public class DoubleEntryLedgerService {
@@ -45,6 +48,7 @@ public class DoubleEntryLedgerService {
     private final ProcessedEventRepository processedEventRepository;
     private final LedgerProperties ledgerProperties;
     private final Clock clock;
+    private final Map<String, LedgerAccountEntity> accountsByCodeCache = new ConcurrentHashMap<>();
 
     public DoubleEntryLedgerService(LedgerAccountRepository accountRepository,
                                     JournalEntryRepository journalEntryRepository,
@@ -60,17 +64,8 @@ public class DoubleEntryLedgerService {
         this.clock = clock;
     }
 
-    /**
-     * Records an ORDER_AUTHORIZED event in the General Ledger:
-     * - DEBIT  ASSET_RECEIVABLES          totalAmount
-     * - CREDIT LIABILITY_MERCHANT_PAYABLE totalAmount - mdrFee
-     * - CREDIT REVENUE_MDR_FEE            mdrFee (4% HALF_UP)
-     */
     @Transactional
     public JournalEntryEntity recordOrderAuthorized(UUID eventId, OrderAuthorizedEvent event) {
-        // FINTECH-CRITICAL: Inbox / Idempotent Consumption — claimEvent atomically records eventId
-        // inside the same DB transaction as the journal write, guaranteeing exactly-once accounting
-        // effects despite Kafka at-least-once redeliveries.
         if (processedEventRepository.claimEvent(eventId, Instant.now(clock)) == 0) {
             log.info("Skipping duplicate ORDER_AUTHORIZED event {} for order {}", eventId, event.orderId());
             return null;
@@ -87,18 +82,14 @@ public class DoubleEntryLedgerService {
             lines.add(new PostingLine(LedgerAccountCodes.REVENUE_MDR_FEE, LineDirection.CREDIT, mdrFee));
         }
 
-        return postJournalEntry(event.orderId(), "ORDER_AUTHORIZED", EntryStatus.POSTED, lines);
+        String currency = event.currency() != null && !event.currency().isBlank()
+                ? event.currency()
+                : InstallmentPlanCalculator.DEFAULT_CURRENCY;
+        return postJournalEntry(event.orderId(), "ORDER_AUTHORIZED", EntryStatus.POSTED, null, currency, lines);
     }
 
-    /**
-     * Records a PAYMENT_SETTLED event in the General Ledger:
-     * - DEBIT  ASSET_ACQUIRING_CLEARING amount
-     * - CREDIT ASSET_RECEIVABLES        amount
-     */
     @Transactional
     public JournalEntryEntity recordPaymentSettled(UUID eventId, PaymentSettledEvent event) {
-        // FINTECH-CRITICAL: Inbox / Idempotent Consumption — claimEvent prevents double-crediting
-        // customer receivables if PAYMENT_SETTLED is delivered more than once.
         if (processedEventRepository.claimEvent(eventId, Instant.now(clock)) == 0) {
             log.info("Skipping duplicate PAYMENT_SETTLED event {} for paymentIntent {}",
                     eventId, event.paymentIntentId());
@@ -111,34 +102,52 @@ public class DoubleEntryLedgerService {
                 new PostingLine(LedgerAccountCodes.ASSET_RECEIVABLES, LineDirection.CREDIT, settledAmount)
         );
 
-        return postJournalEntry(event.orderId(), "PAYMENT_SETTLED", EntryStatus.POSTED, lines);
+        String currency = event.currency() != null && !event.currency().isBlank()
+                ? event.currency()
+                : InstallmentPlanCalculator.DEFAULT_CURRENCY;
+        return postJournalEntry(event.orderId(), "PAYMENT_SETTLED", EntryStatus.POSTED, null, currency, lines);
     }
 
-    /**
-     * Validates the double-entry bookkeeping invariant and appends an immutable journal entry.
-     */
     @Transactional
     public JournalEntryEntity postJournalEntry(UUID referenceId,
                                                String eventType,
                                                EntryStatus status,
                                                List<PostingLine> postingLines) {
-        // FINTECH-CRITICAL: Double-entry invariant enforcement — reject any posting whose line amounts
-        // are non-positive or where sum(DEBIT) != sum(CREDIT) before creating persistent rows.
+        return postJournalEntry(referenceId, eventType, status, null,
+                InstallmentPlanCalculator.DEFAULT_CURRENCY, postingLines);
+    }
+
+    @Transactional
+    public JournalEntryEntity postJournalEntry(UUID referenceId,
+                                               String eventType,
+                                               EntryStatus status,
+                                               UUID reversedEntryId,
+                                               String currency,
+                                               List<PostingLine> postingLines) {
         validatePostingLines(postingLines);
 
-        Map<String, LedgerAccountEntity> accountsByCode = accountRepository.findAll().stream()
-                .collect(Collectors.toMap(LedgerAccountEntity::getCode, account -> account));
+        if (accountsByCodeCache.isEmpty()) {
+            accountRepository.findAll()
+                    .forEach(account -> accountsByCodeCache.put(account.getCode(), account));
+        }
 
         JournalEntryEntity entry = new JournalEntryEntity(
                 UUID.randomUUID(),
                 referenceId,
                 eventType,
                 status,
+                reversedEntryId,
+                currency,
                 Instant.now(clock)
         );
 
         for (PostingLine line : postingLines) {
-            LedgerAccountEntity account = accountsByCode.get(line.accountCode());
+            LedgerAccountEntity account = accountsByCodeCache.get(line.accountCode());
+            if (account == null) {
+                accountRepository.findAll()
+                        .forEach(a -> accountsByCodeCache.put(a.getCode(), a));
+                account = accountsByCodeCache.get(line.accountCode());
+            }
             if (account == null) {
                 throw new IllegalArgumentException("Unknown ledger account code: " + line.accountCode());
             }
@@ -151,25 +160,26 @@ public class DoubleEntryLedgerService {
         }
 
         entry.validateDoubleEntryInvariant();
-        JournalEntryEntity saved = journalEntryRepository.save(entry);
+        JournalEntryEntity saved = journalEntryRepository.saveAndFlush(entry);
         log.info("Posted append-only JournalEntry {} ({}) for reference {} with {} lines",
                 saved.getId(), saved.getEventType(), saved.getReferenceId(), saved.getLines().size());
         return saved;
     }
 
     /**
-     * Appends a compensating REVERSED journal entry with inverted DEBIT/CREDIT lines without
-     * ever modifying or deleting the original historical journal entry.
+     * Appends a single compensating REVERSED journal entry guarded by DB UNIQUE(reversed_entry_id)
+     * so concurrent or repeated reversal calls can never corrupt General Ledger balances.
      */
     @Transactional
     public JournalEntryEntity reverseJournalEntry(UUID originalEntryId) {
-        // FINTECH-CRITICAL: Append-only correction — original journal_entries and ledger_lines rows
-        // remain immutable; reversals append a new REVERSED entry with flipped directions.
         JournalEntryEntity original = journalEntryRepository.findByIdWithLines(originalEntryId)
                 .orElseThrow(() -> new IllegalArgumentException("Journal entry not found: " + originalEntryId));
 
-        if (original.getStatus() == EntryStatus.REVERSED) {
-            throw new IllegalArgumentException("Journal entry " + originalEntryId + " is already a reversal entry");
+        if (original.getStatus() == EntryStatus.REVERSED || original.getReversedEntryId() != null) {
+            throw new DuplicateReversalException("Journal entry " + originalEntryId + " is already a reversal entry");
+        }
+        if (journalEntryRepository.existsByReversedEntryId(originalEntryId)) {
+            throw new DuplicateReversalException("Journal entry " + originalEntryId + " has already been reversed");
         }
 
         List<PostingLine> reversedLines = original.getLines().stream()
@@ -180,12 +190,18 @@ public class DoubleEntryLedgerService {
                 ))
                 .toList();
 
-        return postJournalEntry(
-                original.getReferenceId(),
-                "REVERSAL_" + original.getEventType(),
-                EntryStatus.REVERSED,
-                reversedLines
-        );
+        try {
+            return postJournalEntry(
+                    original.getReferenceId(),
+                    "REVERSAL_" + original.getEventType(),
+                    EntryStatus.REVERSED,
+                    original.getId(),
+                    original.getCurrency(),
+                    reversedLines
+            );
+        } catch (DataIntegrityViolationException e) {
+            throw new DuplicateReversalException("Journal entry " + originalEntryId + " has already been reversed");
+        }
     }
 
     @Transactional(readOnly = true)

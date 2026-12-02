@@ -170,3 +170,13 @@
 - [x] `schedule-service` (`003-r3-schedule-hardening.sql`):
   - Replaced broken `(status, due_date, id)` index with partial composite keyset indexes `(due_date, id)`, `(next_retry_at, id)`, and `(processing_started_at, id)` and removed dead JDBC `shedlock` dependency/table.
   - Implemented `+1d` / `+3d` / `+7d` `GRACE_PERIOD` dunning before `OVERDUE`, `PAID` guard against delayed failure corruption, `OVERDUE -> ACTIVE` schedule restoration, stuck `PROCESSING` recovery, and async `202 Accepted` `POST /v1/schedules/billing/run` (`10` tests passed).
+
+### Phase R4: Ledger, PII Vault & BKI Gateway Hardening
+- [x] `ledger-service` + `payment-service` (`002-r4-ledger-hardening.sql`):
+  - Enforced PostgreSQL append-only ledger immutability via `forbid_ledger_mutation` triggers and `REVOKE UPDATE, DELETE` from `ledger_app`, added `reversed_entry_id UUID UNIQUE` double-reversal guard (`409 DUPLICATE_REVERSAL`), `CHECK (amount > 0)`, `CHECK (direction IN ('DEBIT','CREDIT'))`, `currency` check, and covering indexes.
+  - Added `POST /internal/v1/payments/settled-orders/lookup` batch endpoint on `payment-service` and upgraded `ReconciliationJob` to SQL `SUM` ledger aggregation + 60s `asOf` lag + bidirectional sweep + `PATCH /v1/ledger/quarantine/{id}/resolve` + keyset-paginated `GET /v1/ledger/quarantine` + async `202 Accepted` `POST /v1/ledger/reconciliation/run` (`10` tests passed).
+- [x] `customer-profile-service` (`002-r4-pii-hardening.sql`):
+  - Dropped duplicate blind-index B-tree indexes, bound `userId` UTF-8 bytes as AES-256-GCM AAD on both DEK-encrypted data and KEK-wrapped DEK, and implemented multi-version Master KEK rotation (`activeKekVersion` + `kekRing`).
+  - Switched blind-index lookup to `POST /internal/v1/profiles/lookup`, added `PUT /internal/v1/profiles/{userId}`, `DELETE /internal/v1/profiles/{userId}` (`ERASED` audit log), `POST /internal/v1/profiles/batch-pii`, `REQUIRES_NEW` `NOT_FOUND` audit logging, keyset-paginated `GET /internal/v1/profiles/{userId}/audit-logs`, and distinct `409` codes (`PROFILE_ALREADY_EXISTS` vs `DUPLICATE_IDENTITY_DOCUMENT`) (`8` tests passed).
+- [x] `bki-gateway-service` (`002-r4-bki-hardening.sql`):
+  - Projected `ORDER_AUTHORIZED` to PCI-free `BkiContractIssuedPayload` (stripping `cardToken`), deduplicated `userId`s per batch via `/internal/v1/profiles/batch-pii`, persisted `export_batch_id` + `gost_digest` + `exported_at`, added exponential retry backoff (`retry_count`, `next_attempt_at`), keyset-paginated `GET /v1/bki/queue`, and async `202 Accepted` `POST /v1/bki/export/run` (`5` tests passed).

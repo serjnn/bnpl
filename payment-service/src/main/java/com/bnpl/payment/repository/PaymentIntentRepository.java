@@ -53,4 +53,14 @@ public interface PaymentIntentRepository extends JpaRepository<PaymentIntentEnti
             @Param("asOf") Instant asOf,
             @Param("lastSeenOrderId") UUID lastSeenOrderId,
             Pageable pageable);
+
+    @Query("SELECT new com.bnpl.payment.dto.SettledOrderSummary(p.orderId, SUM(p.amount), COUNT(p.id)) " +
+           "FROM PaymentIntentEntity p " +
+           "WHERE p.status = com.bnpl.common.enums.PaymentStatus.SUCCEEDED " +
+           "AND COALESCE(p.settledAt, p.createdAt) <= :asOf " +
+           "AND p.orderId IN :orderIds " +
+           "GROUP BY p.orderId")
+    List<SettledOrderSummary> findSettledOrderSummariesByOrderIdsAsOf(
+            @Param("orderIds") List<UUID> orderIds,
+            @Param("asOf") Instant asOf);
 }

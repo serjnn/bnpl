@@ -48,6 +48,24 @@ public class BkiExportQueueEntity implements Persistable<UUID> {
     @Column(name = "version", nullable = false)
     private Long version;
 
+    @Column(name = "retry_count", nullable = false)
+    private Integer retryCount;
+
+    @Column(name = "next_attempt_at", nullable = false)
+    private Instant nextAttemptAt;
+
+    @Column(name = "last_error", length = 512)
+    private String lastError;
+
+    @Column(name = "export_batch_id")
+    private UUID exportBatchId;
+
+    @Column(name = "gost_digest", length = 128)
+    private String gostDigest;
+
+    @Column(name = "exported_at")
+    private Instant exportedAt;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -72,15 +90,32 @@ public class BkiExportQueueEntity implements Persistable<UUID> {
         this.payload = Objects.requireNonNull(payload, "payload must not be null");
         this.status = Objects.requireNonNull(status, "status must not be null");
         this.createdAt = Objects.requireNonNull(createdAt, "createdAt must not be null");
+        this.nextAttemptAt = this.createdAt;
+        this.retryCount = 0;
         this.version = 0L;
     }
 
-    public void markExported() {
+    public void markExported(UUID exportBatchId, String gostDigest, Instant exportedAt) {
         this.status = ExportStatus.EXPORTED;
+        this.exportBatchId = Objects.requireNonNull(exportBatchId, "exportBatchId must not be null");
+        this.gostDigest = Objects.requireNonNull(gostDigest, "gostDigest must not be null");
+        this.exportedAt = Objects.requireNonNull(exportedAt, "exportedAt must not be null");
+        this.lastError = null;
     }
 
-    public void markFailed() {
-        this.status = ExportStatus.FAILED;
+    public void recordExportFailure(String errorMessage, Instant now, int maxRetries, long retryBaseSeconds) {
+        this.retryCount = (this.retryCount == null ? 0 : this.retryCount) + 1;
+        if (errorMessage != null && !errorMessage.isBlank()) {
+            String trimmed = errorMessage.trim();
+            this.lastError = trimmed.length() > 500 ? trimmed.substring(0, 500) : trimmed;
+        }
+        if (this.retryCount >= maxRetries) {
+            this.status = ExportStatus.FAILED;
+        } else {
+            long delaySeconds = retryBaseSeconds << Math.min(this.retryCount - 1, 6);
+            this.status = ExportStatus.PENDING;
+            this.nextAttemptAt = now.plusSeconds(delaySeconds);
+        }
     }
 
     @PostPersist
@@ -121,6 +156,30 @@ public class BkiExportQueueEntity implements Persistable<UUID> {
 
     public Long getVersion() {
         return version;
+    }
+
+    public int getRetryCount() {
+        return retryCount == null ? 0 : retryCount;
+    }
+
+    public Instant getNextAttemptAt() {
+        return nextAttemptAt;
+    }
+
+    public String getLastError() {
+        return lastError;
+    }
+
+    public UUID getExportBatchId() {
+        return exportBatchId;
+    }
+
+    public String getGostDigest() {
+        return gostDigest;
+    }
+
+    public Instant getExportedAt() {
+        return exportedAt;
     }
 
     public Instant getCreatedAt() {

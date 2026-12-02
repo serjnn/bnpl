@@ -40,6 +40,18 @@ public class NotificationEntity implements Persistable<UUID> {
     @Column(name = "status", nullable = false, length = 16)
     private NotificationStatus status;
 
+    @Column(name = "retry_count", nullable = false)
+    private Integer retryCount;
+
+    @Column(name = "next_attempt_at", nullable = false)
+    private Instant nextAttemptAt;
+
+    @Column(name = "last_error", length = 512)
+    private String lastError;
+
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -64,6 +76,31 @@ public class NotificationEntity implements Persistable<UUID> {
         this.template = Objects.requireNonNull(template, "template must not be null");
         this.status = Objects.requireNonNull(status, "status must not be null");
         this.createdAt = Objects.requireNonNull(createdAt, "createdAt must not be null");
+        this.retryCount = 0;
+        this.nextAttemptAt = this.createdAt;
+        this.updatedAt = this.createdAt;
+    }
+
+    public void markSent(Instant now) {
+        this.status = NotificationStatus.SENT;
+        this.lastError = null;
+        this.updatedAt = Objects.requireNonNull(now, "now must not be null");
+    }
+
+    public void recordDispatchFailure(String errorMessage, Instant now, int maxRetries, long retryBaseSeconds) {
+        this.retryCount = (this.retryCount == null ? 0 : this.retryCount) + 1;
+        this.updatedAt = Objects.requireNonNull(now, "now must not be null");
+        if (errorMessage != null && !errorMessage.isBlank()) {
+            String trimmed = errorMessage.trim();
+            this.lastError = trimmed.length() > 500 ? trimmed.substring(0, 500) : trimmed;
+        }
+        if (this.retryCount >= maxRetries) {
+            this.status = NotificationStatus.FAILED;
+        } else {
+            long delaySeconds = retryBaseSeconds << Math.min(this.retryCount - 1, 6);
+            this.status = NotificationStatus.RETRYING;
+            this.nextAttemptAt = now.plusSeconds(delaySeconds);
+        }
     }
 
     @PostPersist
@@ -100,6 +137,22 @@ public class NotificationEntity implements Persistable<UUID> {
 
     public NotificationStatus getStatus() {
         return status;
+    }
+
+    public int getRetryCount() {
+        return retryCount == null ? 0 : retryCount;
+    }
+
+    public Instant getNextAttemptAt() {
+        return nextAttemptAt;
+    }
+
+    public String getLastError() {
+        return lastError;
+    }
+
+    public Instant getUpdatedAt() {
+        return updatedAt;
     }
 
     public Instant getCreatedAt() {

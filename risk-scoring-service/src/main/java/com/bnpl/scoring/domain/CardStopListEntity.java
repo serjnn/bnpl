@@ -23,6 +23,12 @@ public class CardStopListEntity implements Persistable<String> {
     @Column(name = "reason", nullable = false, length = 255)
     private String reason;
 
+    @Column(name = "active", nullable = false)
+    private boolean active;
+
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -37,6 +43,19 @@ public class CardStopListEntity implements Persistable<String> {
         this.cardBlindHash = Objects.requireNonNull(cardBlindHash, "cardBlindHash must not be null");
         this.reason = Objects.requireNonNull(reason, "reason must not be null");
         this.createdAt = Objects.requireNonNull(createdAt, "createdAt must not be null");
+        this.updatedAt = this.createdAt;
+        this.active = true;
+    }
+
+    public void deactivate(Instant now) {
+        this.active = false;
+        this.updatedAt = Objects.requireNonNull(now, "now must not be null");
+    }
+
+    public void reactivate(String reason, Instant now) {
+        this.reason = Objects.requireNonNull(reason, "reason must not be null");
+        this.active = true;
+        this.updatedAt = Objects.requireNonNull(now, "now must not be null");
     }
 
     @PostPersist
@@ -61,6 +80,14 @@ public class CardStopListEntity implements Persistable<String> {
 
     public String getReason() {
         return reason;
+    }
+
+    public boolean isActive() {
+        return active;
+    }
+
+    public Instant getUpdatedAt() {
+        return updatedAt;
     }
 
     public Instant getCreatedAt() {

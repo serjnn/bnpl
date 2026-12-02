@@ -180,3 +180,12 @@
   - Switched blind-index lookup to `POST /internal/v1/profiles/lookup`, added `PUT /internal/v1/profiles/{userId}`, `DELETE /internal/v1/profiles/{userId}` (`ERASED` audit log), `POST /internal/v1/profiles/batch-pii`, `REQUIRES_NEW` `NOT_FOUND` audit logging, keyset-paginated `GET /internal/v1/profiles/{userId}/audit-logs`, and distinct `409` codes (`PROFILE_ALREADY_EXISTS` vs `DUPLICATE_IDENTITY_DOCUMENT`) (`8` tests passed).
 - [x] `bki-gateway-service` (`002-r4-bki-hardening.sql`):
   - Projected `ORDER_AUTHORIZED` to PCI-free `BkiContractIssuedPayload` (stripping `cardToken`), deduplicated `userId`s per batch via `/internal/v1/profiles/batch-pii`, persisted `export_batch_id` + `gost_digest` + `exported_at`, added exponential retry backoff (`retry_count`, `next_attempt_at`), keyset-paginated `GET /v1/bki/queue`, and async `202 Accepted` `POST /v1/bki/export/run` (`5` tests passed).
+
+### Phase R5: Risk Scoring & Notification Fixes
+- [x] `risk-scoring-service` (`002-r5-scoring-hardening.sql`):
+  - Widened `pdn_ratio` to `NUMERIC(9, 4)` with safe clamp, removed client-supplied `passportNumber`/`monthlyIncome` from `ScoringEvaluateRequest` so Heavy Track always reads authoritative PII Vault records, and added active + new BNPL monthly obligations into regulatory PDN calculation.
+  - Added `customer_exposure` + `processed_events` replicated via Kafka `ScoringExposureListener` (`bnpl.orders.events`, `bnpl.contracts.events` + `bnpl.dlq`) to escalate split-order smurfing (`activeExposure + orderAmount >= 50,000 RUB`) to `HEAVY_TRACK`.
+  - Replaced non-atomic Redis velocity counter with an atomic Lua sorted-set sliding window failing closed (`503 VELOCITY_CHECK_UNAVAILABLE`) on Redis outage, added passport-hash-keyed Redis BKI cache with 5s `SETNX` single-flight lock, and added soft-delete `DELETE /v1/scoring/stop-list/{hash}` + keyset-paginated `GET /v1/scoring/stop-list` (`9` tests passed).
+- [x] `notification-service` (`002-r5-notification-hardening.sql`):
+  - Replaced split-transaction inbox with single-transaction `processed_events` claim + `PENDING` notification persistence, external gateway dispatch outside `@Transactional`, exponential retry backoff (`RETRYING` -> `FAILED`), and `NotificationRetryJob` using PostgreSQL `FOR UPDATE SKIP LOCKED`.
+  - Added keyset cursor pagination `(created_at, id)` on `GET /v1/notifications/user/{userId}` and verified `PaymentSettledEvent` recipient mapping under `event.userId()` (`4` tests passed).

@@ -5,5 +5,7 @@ import java.time.Instant;
 public record StopListResponse(
         String cardBlindHash,
         String reason,
-        Instant createdAt
+        boolean active,
+        Instant createdAt,
+        Instant updatedAt
 ) {}

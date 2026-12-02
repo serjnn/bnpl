@@ -61,3 +61,7 @@ bnpl:
   notification:
     sms-provider-name: MOCK_SMS_GATEWAY
     push-provider-name: MOCK_FCM_GATEWAY
+    max-retries: 5
+    retry-base-seconds: 30
+    retry-batch-size: 50
+    retry-poll-ms: 30000

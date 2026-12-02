@@ -47,7 +47,24 @@ spring:
       password: ${SPRING_DATA_REDIS_PASSWORD:BnplRedisSecretPass2026!}
       timeout: 1000ms
 
+  kafka:
+    bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+    consumer:
+      group-id: risk-scoring-service-group
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+
 bnpl:
+  kafka:
+    retry:
+      initial-interval-ms: 1000
+      multiplier: 4.0
+      max-interval-ms: 16000
+      max-retries: 3
   scoring:
     heavy-track-threshold: 50000.00
     max-pdn-ratio: 0.50

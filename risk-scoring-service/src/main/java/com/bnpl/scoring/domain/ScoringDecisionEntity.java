@@ -37,7 +37,7 @@ public class ScoringDecisionEntity implements Persistable<UUID> {
     @Column(name = "track", nullable = false, updatable = false, length = 32)
     private ScoringTrack track;
 
-    @Column(name = "pdn_ratio", updatable = false, precision = 5, scale = 2)
+    @Column(name = "pdn_ratio", updatable = false, precision = 9, scale = 4)
     private BigDecimal pdnRatio;
 
     @Column(name = "score", nullable = false, updatable = false)

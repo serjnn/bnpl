@@ -27,6 +27,8 @@ import java.util.UUID;
 public class RiskScoringService {
 
     private static final Logger log = LoggerFactory.getLogger(RiskScoringService.class);
+    private static final BigDecimal BNPL_MONTHLY_DIVISOR = BigDecimal.valueOf(2);
+    private static final BigDecimal MAX_STORABLE_PDN = new BigDecimal("99999.9999");
 
     private final RiskScoringTransactionService transactionService;
     private final VelocityCheckService velocityCheckService;
@@ -53,10 +55,12 @@ public class RiskScoringService {
     }
 
     /**
-     * Evaluates BNPL underwriting rules with strict transaction isolation:
-     * 1. Fast Track (< 50,000 RUB): card blind-hash stop-list + Redis velocity + internal rules.
-     * 2. Heavy Track (>= 50,000 RUB): mandatory BKI credit report (Redis 24h cached) + PDN <= 50% rule.
-     * All external HTTP and Redis I/O run strictly outside @Transactional blocks.
+     * Evaluates BNPL underwriting rules strictly outside @Transactional:
+     * 1. Idempotency check by orderId.
+     * 2. Active card blind-hash stop-list check.
+     * 3. Cumulative exposure check (active BNPL debt + new orderAmount >= 50,000 RUB -> HEAVY_TRACK).
+     * 4. Atomic Redis sliding-window velocity check (fail-closed on Redis unavailability).
+     * 5. Authoritative PII Vault KYC/income + single-flight BKI cache + regulatory PDN calculation.
      */
     public ScoringEvaluateResponse evaluate(ScoringEvaluateRequest request) {
         Optional<ScoringDecisionEntity> existing = transactionService.findExistingDecision(request.orderId());
@@ -65,18 +69,18 @@ public class RiskScoringService {
             return toResponse(existing.get(), false);
         }
 
-        ScoringTrack track = request.orderAmount().compareTo(properties.heavyTrackThreshold()) >= 0
+        BigDecimal activeExposure = transactionService.getActiveExposure(request.userId());
+        BigDecimal effectiveExposure = activeExposure.add(request.orderAmount());
+        ScoringTrack track = effectiveExposure.compareTo(properties.heavyTrackThreshold()) >= 0
                 ? ScoringTrack.HEAVY_TRACK
                 : ScoringTrack.FAST_TRACK;
 
-        // 1. Card blind-hash stop-list check
-        Optional<CardStopListEntity> stopListed = transactionService.findStopListEntry(request.cardBlindHash());
+        Optional<CardStopListEntity> stopListed = transactionService.findActiveStopListEntry(request.cardBlindHash());
         if (stopListed.isPresent()) {
             return persistDecision(request, track, null, 100, ScoringDecision.REJECTED,
                     "CARD_IN_STOP_LIST: " + stopListed.get().getReason(), false);
         }
 
-        // 2. Redis velocity anti-fraud check
         VelocityCheckService.VelocityResult velocity =
                 velocityCheckService.checkAndIncrement(request.userId(), request.cardBlindHash());
         if (velocity.exceeded()) {
@@ -84,34 +88,26 @@ public class RiskScoringService {
                     "VELOCITY_LIMIT_EXCEEDED", false);
         }
 
-        // 3. Fast Track (< 50,000 RUB)
         if (track == ScoringTrack.FAST_TRACK) {
             int fastScore = Math.max(600, 820 - (int) (velocity.userAttempts() * 20));
             return persistDecision(request, track, null, fastScore, ScoringDecision.APPROVED, null, false);
         }
 
-        // 4. Heavy Track (>= 50,000 RUB) — strictly outside @Transactional
-        return evaluateHeavyTrack(request, track);
+        return evaluateHeavyTrack(request, track, activeExposure);
     }
 
-    private ScoringEvaluateResponse evaluateHeavyTrack(ScoringEvaluateRequest request, ScoringTrack track) {
-        String passportNumber = request.passportNumber();
-        BigDecimal monthlyIncome = request.monthlyIncome();
-
-        if (passportNumber == null || passportNumber.isBlank() || monthlyIncome == null) {
-            Optional<CustomerPiiDto> piiOpt = customerProfileClient.fetchCustomerPii(request.userId());
-            if (piiOpt.isEmpty()) {
-                return persistDecision(request, track, null, 300, ScoringDecision.REJECTED,
-                        "KYC_PROFILE_REQUIRED_FOR_HEAVY_TRACK", false);
-            }
-            CustomerPiiDto pii = piiOpt.get();
-            if (passportNumber == null || passportNumber.isBlank()) {
-                passportNumber = pii.passportNumber();
-            }
-            if (monthlyIncome == null) {
-                monthlyIncome = pii.monthlyIncome();
-            }
+    private ScoringEvaluateResponse evaluateHeavyTrack(ScoringEvaluateRequest request,
+                                                       ScoringTrack track,
+                                                       BigDecimal activeExposure) {
+        Optional<CustomerPiiDto> piiOpt = customerProfileClient.fetchCustomerPii(request.userId());
+        if (piiOpt.isEmpty()) {
+            return persistDecision(request, track, null, 300, ScoringDecision.REJECTED,
+                    "KYC_PROFILE_REQUIRED_FOR_HEAVY_TRACK", false);
         }
+
+        CustomerPiiDto pii = piiOpt.get();
+        String passportNumber = pii.passportNumber();
+        BigDecimal monthlyIncome = pii.monthlyIncome();
 
         if (passportNumber == null || passportNumber.isBlank()
                 || monthlyIncome == null || monthlyIncome.compareTo(BigDecimal.ZERO) <= 0) {
@@ -119,23 +115,33 @@ public class RiskScoringService {
                     "MISSING_INCOME_OR_PASSPORT_FOR_PDN", false);
         }
 
-        // FINTECH-CRITICAL: Paid API Protection — read BKI report from Redis 24h cache first
-        // to avoid paying duplicate credit bureau fees on repeated checkout attempts.
-        Optional<BkiCreditReportDto> cachedReport = bkiCacheService.getCachedReport(request.userId());
+        String passportHashPrefix = BkiReportCacheService.passportKeyHash(request.userId(), passportNumber);
+        Optional<BkiCreditReportDto> cachedReport =
+                bkiCacheService.getCachedReport(request.userId(), passportHashPrefix);
         boolean cacheHit = cachedReport.isPresent();
         BkiCreditReportDto report;
         if (cacheHit) {
             log.info("BKI credit report Redis cache HIT for userId={}", request.userId());
             report = cachedReport.get();
         } else {
-            report = bkiGatewayClient.fetchCreditReport(request.userId(), passportNumber);
-            bkiCacheService.cacheReport(request.userId(), report);
+            BkiFetchOutcome fetched = fetchWithSingleFlight(request.userId(), passportNumber, passportHashPrefix);
+            report = fetched.report();
+            cacheHit = fetched.cacheHit();
         }
 
-        // FINTECH-CRITICAL: Regulatory PDN enforcement for orders >= 50,000 RUB — reject when
-        // totalMonthlyObligations / monthlyIncome exceeds 50% (0.50) or active BKI delinquency exists.
-        BigDecimal pdnRatio = report.totalMonthlyObligations()
-                .divide(monthlyIncome, 2, RoundingMode.HALF_UP);
+        // Regulatory PDN includes external BKI obligations + monthly burden of active & new BNPL orders
+        BigDecimal newBnplMonthlyBurden = request.orderAmount()
+                .divide(BNPL_MONTHLY_DIVISOR, 2, RoundingMode.HALF_UP);
+        BigDecimal activeBnplMonthlyBurden = activeExposure
+                .divide(BNPL_MONTHLY_DIVISOR, 2, RoundingMode.HALF_UP);
+        BigDecimal totalMonthlyObligations = report.totalMonthlyObligations()
+                .add(newBnplMonthlyBurden)
+                .add(activeBnplMonthlyBurden);
+
+        BigDecimal pdnRatio = totalMonthlyObligations.divide(monthlyIncome, 4, RoundingMode.HALF_UP);
+        if (pdnRatio.compareTo(MAX_STORABLE_PDN) > 0) {
+            pdnRatio = MAX_STORABLE_PDN;
+        }
 
         if (report.overdueCount() > 0) {
             return persistDecision(request, track, pdnRatio, report.creditScore(), ScoringDecision.REJECTED,
@@ -149,6 +155,45 @@ public class RiskScoringService {
 
         return persistDecision(request, track, pdnRatio, report.creditScore(), ScoringDecision.APPROVED, null, cacheHit);
     }
+
+    private BkiFetchOutcome fetchWithSingleFlight(UUID userId,
+                                                  String passportNumber,
+                                                  String passportHashPrefix) {
+        String lockToken = bkiCacheService.acquireFetchLock(userId, passportHashPrefix);
+        if (lockToken != null) {
+            try {
+                Optional<BkiCreditReportDto> doubleCheck =
+                        bkiCacheService.getCachedReport(userId, passportHashPrefix);
+                if (doubleCheck.isPresent()) {
+                    return new BkiFetchOutcome(doubleCheck.get(), true);
+                }
+                BkiCreditReportDto report = bkiGatewayClient.fetchCreditReport(userId, passportNumber);
+                bkiCacheService.cacheReport(userId, passportHashPrefix, report);
+                return new BkiFetchOutcome(report, false);
+            } finally {
+                bkiCacheService.releaseFetchLock(userId, passportHashPrefix, lockToken);
+            }
+        }
+
+        for (int attempt = 0; attempt < 3; attempt++) {
+            try {
+                Thread.sleep(50L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            Optional<BkiCreditReportDto> populated = bkiCacheService.getCachedReport(userId, passportHashPrefix);
+            if (populated.isPresent()) {
+                return new BkiFetchOutcome(populated.get(), true);
+            }
+        }
+
+        BkiCreditReportDto report = bkiGatewayClient.fetchCreditReport(userId, passportNumber);
+        bkiCacheService.cacheReport(userId, passportHashPrefix, report);
+        return new BkiFetchOutcome(report, false);
+    }
+
+    private record BkiFetchOutcome(BkiCreditReportDto report, boolean cacheHit) {}
 
     private ScoringEvaluateResponse persistDecision(ScoringEvaluateRequest request,
                                                     ScoringTrack track,

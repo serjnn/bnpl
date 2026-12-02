@@ -13,5 +13,8 @@ public record NotificationResponse(
         NotificationChannel channel,
         String template,
         NotificationStatus status,
-        Instant createdAt
+        Instant createdAt,
+        int retryCount,
+        Instant nextAttemptAt,
+        Instant updatedAt
 ) {}

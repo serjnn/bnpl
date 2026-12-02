@@ -65,6 +65,7 @@ class NotificationKafkaDlqIntegrationTest {
         registry.add("spring.kafka.bootstrap-servers", kafka::getBootstrapServers);
         registry.add("spring.kafka.listener.auto-startup", () -> "true");
         registry.add("spring.task.scheduling.enabled", () -> "false");
+        registry.add("bnpl.scheduling.enabled", () -> "false");
         registry.add("bnpl.kafka.retry.initial-interval-ms", () -> "50");
         registry.add("bnpl.kafka.retry.multiplier", () -> "2.0");
         registry.add("bnpl.kafka.retry.max-interval-ms", () -> "100");

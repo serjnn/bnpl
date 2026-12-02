@@ -4,10 +4,17 @@ import com.bnpl.common.constants.EventTypes;
 import com.bnpl.common.events.ContractClosedEvent;
 import com.bnpl.common.events.InstallmentOverdueEvent;
 import com.bnpl.common.events.OrderAuthorizedEvent;
+import com.bnpl.common.events.PaymentSettledEvent;
 import com.bnpl.common.kafka.BnplKafkaEventSupport;
 import com.bnpl.notification.domain.NotificationChannel;
+import com.bnpl.notification.domain.NotificationEntity;
+import com.bnpl.notification.domain.NotificationStatus;
+import com.bnpl.notification.dto.NotificationResponse;
 import com.bnpl.notification.listener.NotificationEventListener;
+import com.bnpl.notification.repository.NotificationRepository;
 import com.bnpl.notification.service.MockNotificationGateway;
+import com.bnpl.notification.service.NotificationRetryJob;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,15 +24,20 @@ import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasSize;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -57,6 +69,9 @@ class NotificationIntegrationTest {
         registry.add("spring.liquibase.user", () -> "notification_migrator");
         registry.add("spring.liquibase.password", () -> "NotificationMigratorPass2026!");
         registry.add("spring.kafka.listener.auto-startup", () -> "false");
+        registry.add("bnpl.scheduling.enabled", () -> "false");
+        registry.add("bnpl.notification.max-retries", () -> "3");
+        registry.add("bnpl.notification.retry-base-seconds", () -> "1");
     }
 
     @Autowired
@@ -66,13 +81,19 @@ class NotificationIntegrationTest {
     private NotificationEventListener listener;
 
     @Autowired
+    private NotificationRepository notificationRepository;
+
+    @Autowired
+    private NotificationRetryJob retryJob;
+
+    @Autowired
     private ObjectMapper objectMapper;
 
     @SpyBean
     private MockNotificationGateway notificationGateway;
 
     @Test
-    void shouldConsumeDomainEventsIdempotentlyAndDeduplicateKafkaReplays() throws Exception {
+    void shouldConsumeDomainEventsIdempotentlyPaginateWithKeysetCursorAndRetryDuePendingRows() throws Exception {
         UUID userId = UUID.randomUUID();
         UUID orderId = UUID.randomUUID();
         UUID contractId = UUID.randomUUID();
@@ -84,6 +105,9 @@ class NotificationIntegrationTest {
                 new BigDecimal("25.00"), "INSUFFICIENT_FUNDS", Instant.now());
         ContractClosedEvent closedEvent = new ContractClosedEvent(
                 UUID.randomUUID(), contractId, orderId, userId, new BigDecimal("100.00"), Instant.now());
+        PaymentSettledEvent settledEvent = new PaymentSettledEvent(
+                UUID.randomUUID(), UUID.randomUUID(), orderId, userId, UUID.randomUUID(),
+                1, new BigDecimal("25.00"), "RUB", "ext-pay-1", Instant.now());
 
         String closedJson = BnplKafkaEventSupport.serializeEnvelope(
                 objectMapper, closedEvent.eventId(), EventTypes.CONTRACT_CLOSED, Instant.now(), "corr-n-3", closedEvent);
@@ -95,6 +119,8 @@ class NotificationIntegrationTest {
         listener.onContractEvent(closedJson);
         // Replay duplicate CONTRACT_CLOSED event -> must be deduplicated
         listener.onContractEvent(closedJson);
+        listener.onPaymentResult(BnplKafkaEventSupport.serializeEnvelope(
+                objectMapper, settledEvent.eventId(), EventTypes.PAYMENT_SETTLED, Instant.now(), "corr-n-4", settledEvent));
 
         verify(notificationGateway, times(1))
                 .dispatch(userId, NotificationChannel.PUSH, "ORDER_AUTHORIZED_WELCOME");
@@ -102,9 +128,57 @@ class NotificationIntegrationTest {
                 .dispatch(userId, NotificationChannel.SMS, "INSTALLMENT_OVERDUE_ALERT");
         verify(notificationGateway, times(1))
                 .dispatch(userId, NotificationChannel.PUSH, "CONTRACT_CLOSED_THANKS");
+        verify(notificationGateway, times(1))
+                .dispatch(userId, NotificationChannel.PUSH, "PAYMENT_SETTLED_RECEIPT");
 
-        mockMvc.perform(get("/v1/notifications/user/{userId}", userId))
+        // Keyset cursor pagination across 4 user notifications
+        MvcResult page1Res = mockMvc.perform(get("/v1/notifications/user/{userId}", userId)
+                        .param("limit", "2"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(3)));
+                .andExpect(jsonPath("$", hasSize(2)))
+                .andReturn();
+        List<NotificationResponse> page1 = objectMapper.readValue(
+                page1Res.getResponse().getContentAsString(), new TypeReference<>() {});
+
+        NotificationResponse cursor = page1.get(1);
+        MvcResult page2Res = mockMvc.perform(get("/v1/notifications/user/{userId}", userId)
+                        .param("lastCreatedAt", cursor.createdAt().toString())
+                        .param("lastId", cursor.id().toString())
+                        .param("limit", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(2)))
+                .andReturn();
+        List<NotificationResponse> page2 = objectMapper.readValue(
+                page2Res.getResponse().getContentAsString(), new TypeReference<>() {});
+        assertThat(page2).extracting(NotificationResponse::id)
+                .doesNotContain(page1.get(0).id(), page1.get(1).id());
+
+        // Simulate crash leaving a due PENDING notification row and verify SKIP LOCKED retry job dispatches it
+        UUID retryUserId = UUID.randomUUID();
+        NotificationEntity crashPending = notificationRepository.saveAndFlush(new NotificationEntity(
+                UUID.randomUUID(), UUID.randomUUID(), retryUserId,
+                NotificationChannel.SMS, "RETRY_TEMPLATE", NotificationStatus.PENDING,
+                Instant.now().minusSeconds(10)
+        ));
+
+        doThrow(new IllegalStateException("Gateway 503"))
+                .when(notificationGateway)
+                .dispatch(retryUserId, NotificationChannel.SMS, "RETRY_TEMPLATE");
+        int retriedFirst = retryJob.retryPendingAndFailedNotifications();
+        assertThat(retriedFirst).isEqualTo(1);
+
+        NotificationEntity afterFirstFail = notificationRepository.findById(crashPending.getId()).orElseThrow();
+        assertThat(afterFirstFail.getStatus()).isEqualTo(NotificationStatus.RETRYING);
+        assertThat(afterFirstFail.getRetryCount()).isEqualTo(1);
+
+        Thread.sleep(1100L);
+        doReturn(true).when(notificationGateway)
+                .dispatch(retryUserId, NotificationChannel.SMS, "RETRY_TEMPLATE");
+        int retriedSecond = retryJob.retryPendingAndFailedNotifications();
+        assertThat(retriedSecond).isEqualTo(1);
+
+        NotificationEntity afterRecovery = notificationRepository.findById(crashPending.getId()).orElseThrow();
+        assertThat(afterRecovery.getStatus()).isEqualTo(NotificationStatus.SENT);
+        assertThat(afterRecovery.getLastError()).isNull();
     }
 }

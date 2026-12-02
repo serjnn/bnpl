@@ -1,6 +1,7 @@
 package com.bnpl.notification.controller;
 
 import com.bnpl.common.web.BnplProblemDetailSupport;
+import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -27,8 +28,8 @@ public class NotificationExceptionHandler {
         return BnplProblemDetailSupport.validationError(ex, clock);
     }
 
-    @ExceptionHandler(IllegalArgumentException.class)
-    public ProblemDetail handleBadRequest(IllegalArgumentException ex) {
+    @ExceptionHandler({IllegalArgumentException.class, ConstraintViolationException.class})
+    public ProblemDetail handleBadRequest(Exception ex) {
         return BnplProblemDetailSupport.create(
                 HttpStatus.BAD_REQUEST, "BAD_REQUEST", ex.getMessage(), "Bad Request", clock);
     }

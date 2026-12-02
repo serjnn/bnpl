@@ -1,6 +1,9 @@
 package com.bnpl.scoring.controller;
 
 import com.bnpl.common.web.BnplProblemDetailSupport;
+import com.bnpl.scoring.service.StopListEntryNotFoundException;
+import com.bnpl.scoring.service.VelocityUnavailableException;
+import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -27,8 +30,21 @@ public class RiskScoringExceptionHandler {
         return BnplProblemDetailSupport.validationError(ex, clock);
     }
 
-    @ExceptionHandler(IllegalArgumentException.class)
-    public ProblemDetail handleBadRequest(IllegalArgumentException ex) {
+    @ExceptionHandler(StopListEntryNotFoundException.class)
+    public ProblemDetail handleNotFound(StopListEntryNotFoundException ex) {
+        return BnplProblemDetailSupport.create(
+                HttpStatus.NOT_FOUND, "NOT_FOUND", ex.getMessage(), "Not Found", clock);
+    }
+
+    @ExceptionHandler(VelocityUnavailableException.class)
+    public ProblemDetail handleVelocityUnavailable(VelocityUnavailableException ex) {
+        return BnplProblemDetailSupport.create(
+                HttpStatus.SERVICE_UNAVAILABLE, "VELOCITY_CHECK_UNAVAILABLE", ex.getMessage(),
+                "Service Unavailable", clock);
+    }
+
+    @ExceptionHandler({IllegalArgumentException.class, ConstraintViolationException.class})
+    public ProblemDetail handleBadRequest(Exception ex) {
         return BnplProblemDetailSupport.create(
                 HttpStatus.BAD_REQUEST, "BAD_REQUEST", ex.getMessage(), "Bad Request", clock);
     }

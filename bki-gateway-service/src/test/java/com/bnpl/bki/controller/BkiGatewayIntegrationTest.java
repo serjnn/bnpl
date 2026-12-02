@@ -6,8 +6,10 @@ import com.bnpl.bki.domain.ExportStatus;
 import com.bnpl.bki.dto.CustomerPiiResponse;
 import com.bnpl.bki.listener.BkiContractEventListener;
 import com.bnpl.bki.repository.BkiExportQueueRepository;
+import com.bnpl.common.constants.EventTypes;
 import com.bnpl.common.events.ContractClosedEvent;
 import com.bnpl.common.events.InstallmentOverdueEvent;
+import com.bnpl.common.kafka.BnplKafkaEventSupport;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import net.javacrumbs.shedlock.core.LockProvider;
 import org.junit.jupiter.api.Test;
@@ -97,11 +99,13 @@ class BkiGatewayIntegrationTest {
                 overdueEventId, contractId, UUID.randomUUID(), userId, UUID.randomUUID(), 2,
                 new BigDecimal("25.00"), "INSUFFICIENT_FUNDS", Instant.now());
 
-        String closedJson = objectMapper.writeValueAsString(closedEvent);
+        String closedJson = BnplKafkaEventSupport.serializeEnvelope(
+                objectMapper, closedEventId, EventTypes.CONTRACT_CLOSED, Instant.now(), "corr-bki-1", closedEvent);
         contractEventListener.onContractEvent(closedJson);
         // Replay duplicate eventId -> ignored
         contractEventListener.onContractEvent(closedJson);
-        contractEventListener.onContractEvent(objectMapper.writeValueAsString(overdueEvent));
+        contractEventListener.onContractEvent(BnplKafkaEventSupport.serializeEnvelope(
+                objectMapper, overdueEventId, EventTypes.INSTALLMENT_OVERDUE, Instant.now(), "corr-bki-2", overdueEvent));
 
         List<BkiExportQueueEntity> queued = queueRepository.findAllByOrderByCreatedAtDesc();
         assertThat(queued).hasSize(2);

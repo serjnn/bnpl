@@ -3,3 +3,5 @@ databaseChangeLog:
       file: db/changelog/changes/001-init-payment-schema.sql
   - include:
       file: db/changelog/changes/002-r1-payment-intent-user-id.sql
+  - include:
+      file: db/changelog/changes/003-r2-outbox-skip-locked.sql

@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 @RestController
@@ -40,7 +41,8 @@ public class ScheduleController {
 
     @PostMapping("/billing/run")
     public ResponseEntity<Map<String, Object>> triggerBilling() {
-        int processedCount = nightlyBillingScheduler.executeBillingJob();
+        Integer processed = nightlyBillingScheduler.executeBillingJob();
+        int processedCount = Optional.ofNullable(processed).orElse(0);
         return ResponseEntity.ok(Map.of(
                 "status", "COMPLETED",
                 "processedInstallments", processedCount

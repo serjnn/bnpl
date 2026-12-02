@@ -1,10 +1,14 @@
 package com.bnpl.payment.service;
 
+import com.bnpl.common.constants.EventTypes;
 import com.bnpl.common.constants.KafkaTopics;
 import com.bnpl.common.enums.OutboxStatus;
 import com.bnpl.common.enums.PaymentStatus;
 import com.bnpl.common.events.PaymentResultEvent;
 import com.bnpl.common.events.PaymentSettledEvent;
+import com.bnpl.common.kafka.BnplKafkaEventSupport;
+import com.bnpl.common.kafka.BnplKafkaHeaders;
+import com.bnpl.common.web.CorrelationConstants;
 import com.bnpl.payment.domain.OutboxMessageEntity;
 import com.bnpl.payment.domain.PaymentIntentEntity;
 import com.bnpl.payment.dto.ChargeRequest;
@@ -13,11 +17,14 @@ import com.bnpl.payment.repository.OutboxMessageRepository;
 import com.bnpl.payment.repository.PaymentIntentRepository;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.MDC;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
 
 @Service
@@ -38,9 +45,6 @@ public class PaymentTransactionService {
         this.clock = clock;
     }
 
-    /**
-     * Persists initial payment intent in PROCESSING state within a short database transaction.
-     */
     @Transactional
     public PaymentIntentEntity createInitialPaymentIntent(UUID intentId,
                                                           ChargeRequest request,
@@ -65,21 +69,18 @@ public class PaymentTransactionService {
         return paymentIntentRepository.save(entity);
     }
 
-    /**
-     * Finalizes payment intent (SUCCEEDED or FAILED) and writes transactional outbox message
-     * atomically in a single database transaction.
-     */
     @Transactional
     public PaymentIntentEntity finalizePaymentIntent(UUID intentId, MockBankChargeResponse bankResponse) {
         PaymentIntentEntity intent = paymentIntentRepository.findById(intentId)
                 .orElseThrow(() -> new IllegalStateException("Payment intent not found: " + intentId));
 
         Instant now = Instant.now(clock);
+        UUID eventId = UUID.randomUUID();
         if (bankResponse.success()) {
             intent.markSucceeded(bankResponse.transactionId());
 
             PaymentSettledEvent event = new PaymentSettledEvent(
-                    UUID.randomUUID(),
+                    eventId,
                     intent.getId(),
                     intent.getOrderId(),
                     intent.getUserId(),
@@ -91,12 +92,13 @@ public class PaymentTransactionService {
                     now
             );
 
-            saveOutboxMessage("PaymentIntent", intent.getId(), KafkaTopics.PAYMENTS_RESULTS, event, now);
+            saveOutboxMessage("PaymentIntent", intent.getId(), intent.getOrderId().toString(),
+                    KafkaTopics.PAYMENTS_RESULTS, eventId, EventTypes.PAYMENT_SETTLED, event, now);
         } else {
             intent.markFailed(bankResponse.errorCode());
 
             PaymentResultEvent failureEvent = new PaymentResultEvent(
-                    UUID.randomUUID(),
+                    eventId,
                     intent.getId(),
                     intent.getOrderId(),
                     intent.getUserId(),
@@ -108,7 +110,8 @@ public class PaymentTransactionService {
                     now
             );
 
-            saveOutboxMessage("PaymentIntent", intent.getId(), KafkaTopics.PAYMENTS_RESULTS, failureEvent, now);
+            saveOutboxMessage("PaymentIntent", intent.getId(), intent.getOrderId().toString(),
+                    KafkaTopics.PAYMENTS_RESULTS, eventId, EventTypes.PAYMENT_FAILED, failureEvent, now);
         }
 
         return paymentIntentRepository.save(intent);
@@ -116,23 +119,47 @@ public class PaymentTransactionService {
 
     private void saveOutboxMessage(String aggregateType,
                                    UUID aggregateId,
+                                   String eventKey,
                                    String topic,
+                                   UUID eventId,
+                                   String eventType,
                                    Object payload,
                                    Instant createdAt) {
+        String correlationId = resolveCorrelationId();
+        String payloadJson = BnplKafkaEventSupport.serializeEnvelope(
+                objectMapper, eventId, eventType, createdAt, correlationId, payload);
+        String headersJson = serializeHeaders(eventId, eventType, createdAt, correlationId);
+
+        OutboxMessageEntity outbox = new OutboxMessageEntity(
+                UUID.randomUUID(),
+                aggregateType,
+                aggregateId,
+                topic,
+                eventType,
+                eventKey,
+                payloadJson,
+                headersJson,
+                OutboxStatus.PENDING,
+                createdAt
+        );
+        outboxMessageRepository.save(outbox);
+    }
+
+    private String serializeHeaders(UUID eventId, String eventType, Instant now, String correlationId) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put(BnplKafkaHeaders.CE_ID, eventId.toString());
+        headers.put(BnplKafkaHeaders.CE_TYPE, eventType);
+        headers.put(BnplKafkaHeaders.CE_TIME, now.toString());
+        headers.put(CorrelationConstants.CORRELATION_ID_HEADER, correlationId);
         try {
-            String payloadJson = objectMapper.writeValueAsString(payload);
-            OutboxMessageEntity outbox = new OutboxMessageEntity(
-                    UUID.randomUUID(),
-                    aggregateType,
-                    aggregateId,
-                    topic,
-                    payloadJson,
-                    OutboxStatus.PENDING,
-                    createdAt
-            );
-            outboxMessageRepository.save(outbox);
+            return objectMapper.writeValueAsString(headers);
         } catch (JsonProcessingException e) {
-            throw new IllegalStateException("Failed to serialize outbox message", e);
+            throw new IllegalStateException("Failed to serialize outbox headers", e);
         }
+    }
+
+    private static String resolveCorrelationId() {
+        String existing = MDC.get(CorrelationConstants.CORRELATION_ID_MDC_KEY);
+        return (existing != null && !existing.isBlank()) ? existing : UUID.randomUUID().toString();
     }
 }

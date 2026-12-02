@@ -51,16 +51,20 @@ spring:
     bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
-      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
     consumer:
       group-id: payment-service-group
       auto-offset-reset: earliest
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
-      properties:
-        spring.json.trusted.packages: "com.bnpl.*"
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
 
 bnpl:
+  kafka:
+    retry:
+      initial-interval-ms: 1000
+      multiplier: 4.0
+      max-interval-ms: 16000
+      max-retries: 3
   security:
     webhook-secret: ${HMAC_WEBHOOK_SECRET:whsec_9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c}
     blind-index-pepper: ${CARD_BLIND_INDEX_PEPPER:pep_1a2b3c4d5e6f7g8h9i0j1k2l3m4n5o6p}

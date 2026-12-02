@@ -10,10 +10,14 @@ import org.springframework.stereotype.Repository;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 @Repository
 public interface InstallmentRepository extends JpaRepository<InstallmentEntity, UUID> {
+
+    @Query("SELECT i FROM InstallmentEntity i JOIN FETCH i.schedule s WHERE i.id = :id")
+    Optional<InstallmentEntity> findByIdWithSchedule(@Param("id") UUID id);
 
     @Query("SELECT i FROM InstallmentEntity i JOIN FETCH i.schedule s " +
            "WHERE i.status = :status AND i.dueDate <= :today " +

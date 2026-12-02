@@ -1,28 +1,47 @@
 package com.bnpl.payment.service;
 
-import com.bnpl.payment.repository.OutboxMessageRepository;
+import com.bnpl.common.outbox.BnplOutboxSqlSupport;
+import com.bnpl.common.outbox.OutboxClaimedMessage;
+import com.bnpl.common.outbox.OutboxStore;
+import jakarta.persistence.EntityManager;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 @Service
-public class OutboxTransactionService {
+public class OutboxTransactionService implements OutboxStore {
 
-    private final OutboxMessageRepository outboxMessageRepository;
+    private static final String TABLE_NAME = "payment_schema.outbox_messages";
 
-    public OutboxTransactionService(OutboxMessageRepository outboxMessageRepository) {
-        this.outboxMessageRepository = outboxMessageRepository;
+    private final EntityManager entityManager;
+
+    public OutboxTransactionService(EntityManager entityManager) {
+        this.entityManager = entityManager;
     }
 
-    /**
-     * Marks an outbox message as SENT in a dedicated, fast database transaction.
-     */
+    @Override
     @Transactional
-    public void markSent(UUID messageId) {
-        outboxMessageRepository.findById(messageId).ifPresent(message -> {
-            message.markSent();
-            outboxMessageRepository.save(message);
-        });
+    public List<OutboxClaimedMessage> claimBatch(int batchSize, Instant now, Instant staleClaimBefore) {
+        return BnplOutboxSqlSupport.claimBatch(entityManager, TABLE_NAME, batchSize, now, staleClaimBefore);
+    }
+
+    @Override
+    @Transactional
+    public void markSent(UUID messageId, Instant publishedAt) {
+        BnplOutboxSqlSupport.markSent(entityManager, TABLE_NAME, messageId, publishedAt);
+    }
+
+    @Override
+    @Transactional
+    public void markRetryOrFailed(UUID messageId,
+                                  int nextRetryCount,
+                                  Instant nextAttemptAt,
+                                  String lastError,
+                                  boolean terminalFailure) {
+        BnplOutboxSqlSupport.markRetryOrFailed(
+                entityManager, TABLE_NAME, messageId, nextRetryCount, nextAttemptAt, lastError, terminalFailure);
     }
 }

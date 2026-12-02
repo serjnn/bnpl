@@ -1,5 +1,7 @@
 package com.bnpl.payment.repository;
 
+import com.bnpl.common.constants.EventTypes;
+import com.bnpl.common.constants.KafkaTopics;
 import com.bnpl.common.enums.OutboxStatus;
 import com.bnpl.common.enums.PaymentStatus;
 import com.bnpl.payment.domain.OutboxMessageEntity;
@@ -89,8 +91,11 @@ class PaymentServiceIntegrationTest {
                 UUID.randomUUID(),
                 "PaymentIntent",
                 intentId,
-                "bnpl.payments.results",
-                "{\"ok\":true}",
+                KafkaTopics.PAYMENTS_RESULTS,
+                EventTypes.PAYMENT_SETTLED,
+                orderId.toString(),
+                "{\"eventType\":\"PAYMENT_SETTLED\",\"payload\":{\"ok\":true}}",
+                "{\"ce_type\":\"PAYMENT_SETTLED\"}",
                 OutboxStatus.PENDING,
                 Instant.parse("2026-12-01T12:00:00Z")
         );

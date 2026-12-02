@@ -42,15 +42,22 @@ spring:
 
   kafka:
     bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
     consumer:
       group-id: notification-service-group
       auto-offset-reset: earliest
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
-      properties:
-        spring.json.trusted.packages: "com.bnpl.*"
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
 
 bnpl:
+  kafka:
+    retry:
+      initial-interval-ms: 1000
+      multiplier: 4.0
+      max-interval-ms: 16000
+      max-retries: 3
   notification:
     sms-provider-name: MOCK_SMS_GATEWAY
     push-provider-name: MOCK_FCM_GATEWAY

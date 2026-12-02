@@ -1,8 +1,10 @@
 package com.bnpl.notification.controller;
 
+import com.bnpl.common.constants.EventTypes;
 import com.bnpl.common.events.ContractClosedEvent;
 import com.bnpl.common.events.InstallmentOverdueEvent;
 import com.bnpl.common.events.OrderAuthorizedEvent;
+import com.bnpl.common.kafka.BnplKafkaEventSupport;
 import com.bnpl.notification.domain.NotificationChannel;
 import com.bnpl.notification.listener.NotificationEventListener;
 import com.bnpl.notification.service.MockNotificationGateway;
@@ -83,10 +85,13 @@ class NotificationIntegrationTest {
         ContractClosedEvent closedEvent = new ContractClosedEvent(
                 UUID.randomUUID(), contractId, orderId, userId, new BigDecimal("100.00"), Instant.now());
 
-        String closedJson = objectMapper.writeValueAsString(closedEvent);
+        String closedJson = BnplKafkaEventSupport.serializeEnvelope(
+                objectMapper, closedEvent.eventId(), EventTypes.CONTRACT_CLOSED, Instant.now(), "corr-n-3", closedEvent);
 
-        listener.onOrderAuthorized(objectMapper.writeValueAsString(authEvent));
-        listener.onContractEvent(objectMapper.writeValueAsString(overdueEvent));
+        listener.onOrderAuthorized(BnplKafkaEventSupport.serializeEnvelope(
+                objectMapper, authEvent.eventId(), EventTypes.ORDER_AUTHORIZED, Instant.now(), "corr-n-1", authEvent));
+        listener.onContractEvent(BnplKafkaEventSupport.serializeEnvelope(
+                objectMapper, overdueEvent.eventId(), EventTypes.INSTALLMENT_OVERDUE, Instant.now(), "corr-n-2", overdueEvent));
         listener.onContractEvent(closedJson);
         // Replay duplicate CONTRACT_CLOSED event -> must be deduplicated
         listener.onContractEvent(closedJson);

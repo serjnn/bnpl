@@ -2,6 +2,8 @@ package com.bnpl.checkout.repository;
 
 import com.bnpl.checkout.domain.BnplOrderEntity;
 import com.bnpl.checkout.domain.OutboxMessageEntity;
+import com.bnpl.common.constants.EventTypes;
+import com.bnpl.common.constants.KafkaTopics;
 import com.bnpl.common.enums.OrderStatus;
 import com.bnpl.common.enums.OutboxStatus;
 import jakarta.persistence.EntityManager;
@@ -60,7 +62,7 @@ class CheckoutServiceIntegrationTest {
     private EntityManager entityManager;
 
     @Test
-    void shouldInsertOrderAndOutboxWithZeroExtraSelectsViaPersistable() {
+    void shouldInsertOrderAndJsonbOutboxWithZeroExtraSelectsViaPersistable() {
         Statistics stats = entityManager.getEntityManagerFactory()
                 .unwrap(SessionFactory.class)
                 .getStatistics();
@@ -79,8 +81,11 @@ class CheckoutServiceIntegrationTest {
                 UUID.randomUUID(),
                 "BnplOrder",
                 orderId,
-                "bnpl.orders.events",
-                "{\"ok\":true}",
+                KafkaTopics.ORDERS_EVENTS,
+                EventTypes.ORDER_AUTHORIZED,
+                orderId.toString(),
+                "{\"eventType\":\"ORDER_AUTHORIZED\",\"payload\":{\"ok\":true}}",
+                "{\"ce_type\":\"ORDER_AUTHORIZED\"}",
                 OutboxStatus.PENDING,
                 Instant.parse("2026-12-01T12:00:00Z")
         );
@@ -89,7 +94,6 @@ class CheckoutServiceIntegrationTest {
         outboxMessageRepository.save(outbox);
         entityManager.flush();
 
-        // Strictly 2 INSERT statements; zero pre-INSERT SELECTs
         assertThat(stats.getEntityInsertCount()).isEqualTo(2);
         assertThat(stats.getPrepareStatementCount()).isEqualTo(2);
     }

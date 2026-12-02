@@ -1,18 +1,21 @@
 package com.bnpl.schedule.service;
 
+import com.bnpl.common.constants.EventTypes;
+import com.bnpl.common.constants.KafkaTopics;
 import com.bnpl.common.enums.InstallmentStatus;
 import com.bnpl.common.enums.ScheduleStatus;
 import com.bnpl.schedule.domain.InstallmentEntity;
 import com.bnpl.schedule.domain.PaymentScheduleEntity;
 import com.bnpl.schedule.repository.InstallmentRepository;
+import com.bnpl.schedule.repository.OutboxMessageRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Pageable;
-import org.springframework.kafka.core.KafkaTemplate;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -23,7 +26,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -40,7 +42,10 @@ class NightlyBillingSchedulerTest {
     private InstallmentRepository installmentRepository;
 
     @Mock
-    private KafkaTemplate<String, String> kafkaTemplate;
+    private OutboxMessageRepository outboxMessageRepository;
+
+    @Mock
+    private OutboxPublisherService outboxPublisherService;
 
     private InstallmentStateService installmentStateService;
     private NightlyBillingScheduler scheduler;
@@ -49,8 +54,11 @@ class NightlyBillingSchedulerTest {
     @BeforeEach
     void setUp() {
         objectMapper = new ObjectMapper();
-        installmentStateService = new InstallmentStateService(installmentRepository);
-        scheduler = new NightlyBillingScheduler(installmentRepository, installmentStateService, kafkaTemplate, objectMapper, FIXED_CLOCK, 2);
+        objectMapper.registerModule(new JavaTimeModule());
+        ScheduleOutboxWriter outboxWriter = new ScheduleOutboxWriter(outboxMessageRepository, objectMapper);
+        installmentStateService = new InstallmentStateService(installmentRepository, outboxWriter, FIXED_CLOCK);
+        scheduler = new NightlyBillingScheduler(
+                installmentRepository, installmentStateService, outboxPublisherService, FIXED_CLOCK, 2);
     }
 
     @Test
@@ -82,11 +90,11 @@ class NightlyBillingSchedulerTest {
                 eq(InstallmentStatus.PENDING), eq(today), eq(inst2.getId()), any(Pageable.class)))
                 .thenReturn(Collections.emptyList());
 
-        when(installmentRepository.findById(inst1.getId())).thenReturn(Optional.of(inst1));
-        when(installmentRepository.findById(inst2.getId())).thenReturn(Optional.of(inst2));
+        when(installmentRepository.findByIdWithSchedule(inst1.getId())).thenReturn(Optional.of(inst1));
+        when(installmentRepository.findByIdWithSchedule(inst2.getId())).thenReturn(Optional.of(inst2));
         when(installmentRepository.saveAndFlush(any(InstallmentEntity.class))).thenAnswer(inv -> inv.getArgument(0));
-        when(kafkaTemplate.send(any(String.class), any(String.class), any(String.class)))
-                .thenReturn(CompletableFuture.completedFuture(null));
+        when(outboxMessageRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(outboxPublisherService.publishPendingMessages()).thenReturn(2);
 
         int processed = scheduler.executeBillingJob();
 
@@ -95,5 +103,6 @@ class NightlyBillingSchedulerTest {
         assertThat(inst2.getStatus()).isEqualTo(InstallmentStatus.PROCESSING);
         verify(installmentRepository).saveAndFlush(inst1);
         verify(installmentRepository).saveAndFlush(inst2);
+        verify(outboxPublisherService).publishPendingMessages();
     }
 }

@@ -6,6 +6,7 @@ import com.bnpl.common.events.OrderAuthorizedEvent;
 import com.bnpl.schedule.domain.InstallmentEntity;
 import com.bnpl.schedule.domain.PaymentScheduleEntity;
 import com.bnpl.schedule.repository.PaymentScheduleRepository;
+import com.bnpl.schedule.repository.ProcessedEventRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -33,11 +34,14 @@ class ScheduleCreationServiceTest {
     @Mock
     private PaymentScheduleRepository scheduleRepository;
 
+    @Mock
+    private ProcessedEventRepository processedEventRepository;
+
     private ScheduleCreationService creationService;
 
     @BeforeEach
     void setUp() {
-        creationService = new ScheduleCreationService(scheduleRepository, FIXED_CLOCK);
+        creationService = new ScheduleCreationService(scheduleRepository, processedEventRepository, FIXED_CLOCK);
     }
 
     @Test
@@ -49,6 +53,7 @@ class ScheduleCreationServiceTest {
                 UUID.randomUUID(), orderId, userId, "merchant_123", total, "RUB", "tok_card_xyz", Instant.now(FIXED_CLOCK)
         );
 
+        when(processedEventRepository.claimEvent(any(), any())).thenReturn(1);
         when(scheduleRepository.findByOrderId(orderId)).thenReturn(Optional.empty());
         when(scheduleRepository.save(any(PaymentScheduleEntity.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -99,6 +104,7 @@ class ScheduleCreationServiceTest {
                 UUID.randomUUID(), orderId, userId, "merchant_123", total, "RUB", "tok_card_xyz", Instant.now(FIXED_CLOCK)
         );
 
+        when(processedEventRepository.claimEvent(any(), any())).thenReturn(1);
         when(scheduleRepository.findByOrderId(orderId)).thenReturn(Optional.empty());
         when(scheduleRepository.save(any(PaymentScheduleEntity.class))).thenAnswer(inv -> inv.getArgument(0));
 

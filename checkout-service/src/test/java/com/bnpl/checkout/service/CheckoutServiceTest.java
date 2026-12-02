@@ -21,7 +21,9 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -36,6 +38,8 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class CheckoutServiceTest {
+
+    private static final Clock FIXED_CLOCK = Clock.fixed(Instant.parse("2026-12-01T12:00:00Z"), ZoneOffset.UTC);
 
     @Mock
     private BnplOrderRepository orderRepository;
@@ -61,9 +65,10 @@ class CheckoutServiceTest {
                 "http://localhost:8082/v1/payments/charge",
                 "http://localhost:8087/v1/scoring/evaluate",
                 "pep_1a2b3c4d5e6f7g8h9i0j1k2l3m4n5o6p",
-                5000
+                5000,
+                2500
         );
-        transactionService = new CheckoutTransactionService(orderRepository, outboxMessageRepository, objectMapper);
+        transactionService = new CheckoutTransactionService(orderRepository, outboxMessageRepository, objectMapper, FIXED_CLOCK);
         checkoutService = new CheckoutService(orderRepository, transactionService, paymentServiceClient, riskScoringClient, properties);
 
         lenient().when(riskScoringClient.evaluate(any(UUID.class), any(UUID.class), any(BigDecimal.class), anyString()))
@@ -88,15 +93,16 @@ class CheckoutServiceTest {
                 "tx_bank_123",
                 "tok_card_test",
                 "411122******4444",
-                Instant.now()
+                Instant.now(FIXED_CLOCK)
         );
 
-        when(paymentServiceClient.chargeFirstShare(any(UUID.class), eq(new BigDecimal("25.00")), eq("4111222233334444"), any(String.class)))
+        when(paymentServiceClient.chargeFirstShare(
+                any(UUID.class), eq(userId), eq(new BigDecimal("25.00")), eq("4111222233334444"), any(String.class)))
                 .thenReturn(paymentResult);
 
         when(orderRepository.findById(any(UUID.class))).thenAnswer(inv -> {
             UUID id = inv.getArgument(0);
-            return Optional.of(new BnplOrderEntity(id, merchantOrderId, userId, totalAmount, OrderStatus.PAYMENT_PROCESSING, Instant.now()));
+            return Optional.of(new BnplOrderEntity(id, merchantOrderId, userId, totalAmount, OrderStatus.PAYMENT_PROCESSING, Instant.now(FIXED_CLOCK)));
         });
 
         CheckoutResponse response = checkoutService.checkout(request);
@@ -106,7 +112,6 @@ class CheckoutServiceTest {
         assertThat(response.firstShareAmount()).isEqualByComparingTo("25.00");
         assertThat(response.cardToken()).isEqualTo("tok_card_test");
 
-        // Verify outbox message saved with ORDER_AUTHORIZED event
         ArgumentCaptor<OutboxMessageEntity> outboxCaptor = ArgumentCaptor.forClass(OutboxMessageEntity.class);
         verify(outboxMessageRepository).save(outboxCaptor.capture());
         OutboxMessageEntity outbox = outboxCaptor.getValue();
@@ -134,12 +139,13 @@ class CheckoutServiceTest {
                 null
         );
 
-        when(paymentServiceClient.chargeFirstShare(any(UUID.class), eq(new BigDecimal("25.00")), eq("4111222233330000"), any(String.class)))
+        when(paymentServiceClient.chargeFirstShare(
+                any(UUID.class), eq(userId), eq(new BigDecimal("25.00")), eq("4111222233330000"), any(String.class)))
                 .thenReturn(paymentResult);
 
         when(orderRepository.findById(any(UUID.class))).thenAnswer(inv -> {
             UUID id = inv.getArgument(0);
-            return Optional.of(new BnplOrderEntity(id, merchantOrderId, userId, totalAmount, OrderStatus.PAYMENT_PROCESSING, Instant.now()));
+            return Optional.of(new BnplOrderEntity(id, merchantOrderId, userId, totalAmount, OrderStatus.PAYMENT_PROCESSING, Instant.now(FIXED_CLOCK)));
         });
 
         CheckoutResponse response = checkoutService.checkout(request);
@@ -156,7 +162,7 @@ class CheckoutServiceTest {
         String merchantOrderId = "merchant-order-duplicate";
         BigDecimal totalAmount = new BigDecimal("200.00");
         BnplOrderEntity existingEntity = new BnplOrderEntity(
-                orderId, merchantOrderId, userId, totalAmount, OrderStatus.AUTHORIZED, Instant.now()
+                orderId, merchantOrderId, userId, totalAmount, OrderStatus.AUTHORIZED, Instant.now(FIXED_CLOCK)
         );
 
         when(orderRepository.findByMerchantOrderId(merchantOrderId)).thenReturn(Optional.of(existingEntity));
@@ -166,14 +172,14 @@ class CheckoutServiceTest {
 
         assertThat(response.orderId()).isEqualTo(orderId);
         assertThat(response.status()).isEqualTo(OrderStatus.AUTHORIZED);
-        verify(paymentServiceClient, never()).chargeFirstShare(any(), any(), any(), any());
+        verify(paymentServiceClient, never()).chargeFirstShare(any(), any(), any(), any(), any());
     }
 
     @Test
-    void shouldCalculatePennyRoundingCorrectly() {
+    void shouldUseSharedInstallmentCalculatorRoundingDownForFirstShare() {
         UUID userId = UUID.randomUUID();
         String merchantOrderId = "merchant-order-rounding";
-        BigDecimal totalAmount = new BigDecimal("100.03"); // 100.03 * 0.25 = 25.0075 -> 25.01
+        BigDecimal totalAmount = new BigDecimal("100.03"); // floor(100.03 / 4) = 25.00, 4th share = 25.03
         CheckoutRequest request = new CheckoutRequest(userId, merchantOrderId, totalAmount, "4111222233334444");
 
         when(orderRepository.findByMerchantOrderId(merchantOrderId)).thenReturn(Optional.empty());
@@ -186,20 +192,20 @@ class CheckoutServiceTest {
                 "tx_bank_123",
                 "tok_card_test",
                 "411122******4444",
-                Instant.now()
+                Instant.now(FIXED_CLOCK)
         );
 
-        when(paymentServiceClient.chargeFirstShare(any(UUID.class), eq(new BigDecimal("25.01")), any(), any()))
+        when(paymentServiceClient.chargeFirstShare(any(UUID.class), eq(userId), eq(new BigDecimal("25.00")), any(), any()))
                 .thenReturn(paymentResult);
 
         when(orderRepository.findById(any(UUID.class))).thenAnswer(inv -> {
             UUID id = inv.getArgument(0);
-            return Optional.of(new BnplOrderEntity(id, merchantOrderId, userId, totalAmount, OrderStatus.PAYMENT_PROCESSING, Instant.now()));
+            return Optional.of(new BnplOrderEntity(id, merchantOrderId, userId, totalAmount, OrderStatus.PAYMENT_PROCESSING, Instant.now(FIXED_CLOCK)));
         });
 
         CheckoutResponse response = checkoutService.checkout(request);
 
-        assertThat(response.firstShareAmount()).isEqualByComparingTo("25.01");
+        assertThat(response.firstShareAmount()).isEqualByComparingTo("25.00");
     }
 
     @Test
@@ -213,7 +219,7 @@ class CheckoutServiceTest {
         when(orderRepository.save(any(BnplOrderEntity.class))).thenAnswer(inv -> inv.getArgument(0));
         when(orderRepository.findById(any(UUID.class))).thenAnswer(inv -> {
             UUID id = inv.getArgument(0);
-            return Optional.of(new BnplOrderEntity(id, merchantOrderId, userId, totalAmount, OrderStatus.PAYMENT_PROCESSING, Instant.now()));
+            return Optional.of(new BnplOrderEntity(id, merchantOrderId, userId, totalAmount, OrderStatus.PAYMENT_PROCESSING, Instant.now(FIXED_CLOCK)));
         });
         when(riskScoringClient.evaluate(any(UUID.class), eq(userId), eq(totalAmount), anyString()))
                 .thenReturn(new RiskScoringClient.ScoringResult(
@@ -223,7 +229,7 @@ class CheckoutServiceTest {
         CheckoutResponse response = checkoutService.checkout(request);
 
         assertThat(response.status()).isEqualTo(OrderStatus.REJECTED);
-        verify(paymentServiceClient, never()).chargeFirstShare(any(), any(), any(), any());
+        verify(paymentServiceClient, never()).chargeFirstShare(any(), any(), any(), any(), any());
         verify(outboxMessageRepository, never()).save(any());
     }
 }

@@ -2,8 +2,10 @@ package com.bnpl.scoring.client;
 
 import com.bnpl.scoring.config.ScoringProperties;
 import com.bnpl.scoring.dto.CustomerPiiDto;
+import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
@@ -19,7 +21,8 @@ public class CustomerProfileClient {
     private final RestClient restClient;
     private final ScoringProperties properties;
 
-    public CustomerProfileClient(RestClient restClient, ScoringProperties properties) {
+    public CustomerProfileClient(@Qualifier("customerProfileRestClient") RestClient restClient,
+                                 ScoringProperties properties) {
         this.restClient = restClient;
         this.properties = properties;
     }
@@ -27,6 +30,7 @@ public class CustomerProfileClient {
     /**
      * Fetches customer passport and declared monthly income from the PII Vault strictly outside @Transactional.
      */
+    @CircuitBreaker(name = "customerProfileService")
     public Optional<CustomerPiiDto> fetchCustomerPii(UUID userId) {
         String uri = properties.customerProfileUrl() + "/internal/v1/profiles/" + userId + "/pii";
         log.info("Fetching customer KYC/income profile from PII Vault for userId={}", userId);

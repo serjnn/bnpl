@@ -15,8 +15,10 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.kafka.core.KafkaTemplate;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -32,6 +34,8 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class NightlyBillingSchedulerTest {
 
+    private static final Clock FIXED_CLOCK = Clock.fixed(Instant.parse("2026-12-01T10:00:00Z"), ZoneOffset.UTC);
+
     @Mock
     private InstallmentRepository installmentRepository;
 
@@ -46,7 +50,7 @@ class NightlyBillingSchedulerTest {
     void setUp() {
         objectMapper = new ObjectMapper();
         installmentStateService = new InstallmentStateService(installmentRepository);
-        scheduler = new NightlyBillingScheduler(installmentRepository, installmentStateService, kafkaTemplate, objectMapper, 2);
+        scheduler = new NightlyBillingScheduler(installmentRepository, installmentStateService, kafkaTemplate, objectMapper, FIXED_CLOCK, 2);
     }
 
     @Test
@@ -54,29 +58,28 @@ class NightlyBillingSchedulerTest {
         UUID orderId = UUID.randomUUID();
         PaymentScheduleEntity schedule = new PaymentScheduleEntity(
                 UUID.randomUUID(), orderId, UUID.randomUUID(), new BigDecimal("100.00"),
-                new BigDecimal("75.00"), "tok_card", ScheduleStatus.ACTIVE, Instant.now()
+                new BigDecimal("75.00"), "tok_card", ScheduleStatus.ACTIVE, Instant.now(FIXED_CLOCK)
         );
 
+        LocalDate today = LocalDate.now(FIXED_CLOCK);
         InstallmentEntity inst1 = new InstallmentEntity(
                 UUID.fromString("00000000-0000-0000-0000-000000000001"),
-                2, new BigDecimal("25.00"), LocalDate.now().minusDays(1), InstallmentStatus.PENDING
+                2, new BigDecimal("25.00"), today.minusDays(1), InstallmentStatus.PENDING
         );
         inst1.setSchedule(schedule);
 
         InstallmentEntity inst2 = new InstallmentEntity(
                 UUID.fromString("00000000-0000-0000-0000-000000000002"),
-                2, new BigDecimal("25.00"), LocalDate.now(), InstallmentStatus.PENDING
+                2, new BigDecimal("25.00"), today, InstallmentStatus.PENDING
         );
         inst2.setSchedule(schedule);
 
-        // Batch 1 returns inst1 and inst2
         when(installmentRepository.findDueInstallmentsWithSchedule(
-                eq(InstallmentStatus.PENDING), any(LocalDate.class), eq(null), any(Pageable.class)))
+                eq(InstallmentStatus.PENDING), eq(today), eq(null), any(Pageable.class)))
                 .thenReturn(List.of(inst1, inst2));
 
-        // Batch 2 returns empty list (end of pagination)
         when(installmentRepository.findDueInstallmentsWithSchedule(
-                eq(InstallmentStatus.PENDING), any(LocalDate.class), eq(inst2.getId()), any(Pageable.class)))
+                eq(InstallmentStatus.PENDING), eq(today), eq(inst2.getId()), any(Pageable.class)))
                 .thenReturn(Collections.emptyList());
 
         when(installmentRepository.findById(inst1.getId())).thenReturn(Optional.of(inst1));

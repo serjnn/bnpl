@@ -16,6 +16,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -25,13 +26,16 @@ public class PaymentTransactionService {
     private final PaymentIntentRepository paymentIntentRepository;
     private final OutboxMessageRepository outboxMessageRepository;
     private final ObjectMapper objectMapper;
+    private final Clock clock;
 
     public PaymentTransactionService(PaymentIntentRepository paymentIntentRepository,
-                                   OutboxMessageRepository outboxMessageRepository,
-                                   ObjectMapper objectMapper) {
+                                     OutboxMessageRepository outboxMessageRepository,
+                                     ObjectMapper objectMapper,
+                                     Clock clock) {
         this.paymentIntentRepository = paymentIntentRepository;
         this.outboxMessageRepository = outboxMessageRepository;
         this.objectMapper = objectMapper;
+        this.clock = clock;
     }
 
     /**
@@ -47,13 +51,16 @@ public class PaymentTransactionService {
                 intentId,
                 request.idempotencyKey(),
                 request.orderId(),
+                request.userId(),
                 request.installmentId(),
+                request.installmentNumber(),
                 request.amount(),
+                request.currency(),
                 cardMask,
                 cardToken,
                 cardBlindHash,
                 PaymentStatus.PROCESSING,
-                Instant.now()
+                Instant.now(clock)
         );
         return paymentIntentRepository.save(entity);
     }
@@ -67,41 +74,51 @@ public class PaymentTransactionService {
         PaymentIntentEntity intent = paymentIntentRepository.findById(intentId)
                 .orElseThrow(() -> new IllegalStateException("Payment intent not found: " + intentId));
 
+        Instant now = Instant.now(clock);
         if (bankResponse.success()) {
             intent.markSucceeded(bankResponse.transactionId());
 
-            // Write PaymentSettledEvent to transactional outbox
             PaymentSettledEvent event = new PaymentSettledEvent(
+                    UUID.randomUUID(),
                     intent.getId(),
                     intent.getOrderId(),
+                    intent.getUserId(),
                     intent.getInstallmentId(),
+                    intent.getInstallmentNumber(),
                     intent.getAmount(),
+                    intent.getCurrency(),
                     bankResponse.transactionId(),
-                    Instant.now()
+                    now
             );
 
-            saveOutboxMessage("PaymentIntent", intent.getId(), KafkaTopics.PAYMENTS_RESULTS, event);
+            saveOutboxMessage("PaymentIntent", intent.getId(), KafkaTopics.PAYMENTS_RESULTS, event, now);
         } else {
             intent.markFailed(bankResponse.errorCode());
 
-            // Write PaymentResultEvent (failed) to transactional outbox
             PaymentResultEvent failureEvent = new PaymentResultEvent(
+                    UUID.randomUUID(),
                     intent.getId(),
                     intent.getOrderId(),
+                    intent.getUserId(),
                     intent.getInstallmentId(),
+                    intent.getInstallmentNumber(),
                     PaymentStatus.FAILED,
                     null,
                     bankResponse.errorCode(),
-                    Instant.now()
+                    now
             );
 
-            saveOutboxMessage("PaymentIntent", intent.getId(), KafkaTopics.PAYMENTS_RESULTS, failureEvent);
+            saveOutboxMessage("PaymentIntent", intent.getId(), KafkaTopics.PAYMENTS_RESULTS, failureEvent, now);
         }
 
         return paymentIntentRepository.save(intent);
     }
 
-    private void saveOutboxMessage(String aggregateType, UUID aggregateId, String topic, Object payload) {
+    private void saveOutboxMessage(String aggregateType,
+                                   UUID aggregateId,
+                                   String topic,
+                                   Object payload,
+                                   Instant createdAt) {
         try {
             String payloadJson = objectMapper.writeValueAsString(payload);
             OutboxMessageEntity outbox = new OutboxMessageEntity(
@@ -111,7 +128,7 @@ public class PaymentTransactionService {
                     topic,
                     payloadJson,
                     OutboxStatus.PENDING,
-                    Instant.now()
+                    createdAt
             );
             outboxMessageRepository.save(outbox);
         } catch (JsonProcessingException e) {

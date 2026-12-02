@@ -2,8 +2,10 @@ package com.bnpl.scoring.client;
 
 import com.bnpl.scoring.config.ScoringProperties;
 import com.bnpl.scoring.dto.BkiCreditReportDto;
+import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -19,7 +21,7 @@ public class BkiGatewayClient {
     private final RestClient restClient;
     private final ScoringProperties properties;
 
-    public BkiGatewayClient(RestClient restClient, ScoringProperties properties) {
+    public BkiGatewayClient(@Qualifier("bkiRestClient") RestClient restClient, ScoringProperties properties) {
         this.restClient = restClient;
         this.properties = properties;
     }
@@ -27,6 +29,7 @@ public class BkiGatewayClient {
     /**
      * Calls paid 218-FZ BKI Gateway credit report endpoint strictly outside @Transactional.
      */
+    @CircuitBreaker(name = "bkiGatewayService")
     public BkiCreditReportDto fetchCreditReport(UUID userId, String passportNumber) {
         String uri = properties.bkiGatewayUrl() + "/internal/v1/bki/credit-report";
         log.info("Calling BKI Gateway for userId={} (paid external API call)", userId);

@@ -20,8 +20,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.kafka.core.KafkaTemplate;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -36,6 +38,8 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class PaymentSettledListenerTest {
+
+    private static final Clock FIXED_CLOCK = Clock.fixed(Instant.parse("2026-12-01T10:00:00Z"), ZoneOffset.UTC);
 
     @Mock
     private InstallmentRepository installmentRepository;
@@ -57,27 +61,29 @@ class PaymentSettledListenerTest {
         settlementService = new InstallmentSettlementService(installmentRepository, scheduleRepository);
         lenient().when(kafkaTemplate.send(anyString(), anyString(), anyString()))
                 .thenReturn(CompletableFuture.completedFuture(null));
-        listener = new PaymentSettledListener(settlementService, kafkaTemplate, objectMapper);
+        listener = new PaymentSettledListener(settlementService, kafkaTemplate, objectMapper, FIXED_CLOCK);
     }
 
     @Test
     void shouldMarkInstallmentPaidAndReduceDebt() throws Exception {
         UUID installmentId = UUID.randomUUID();
         UUID orderId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
         PaymentScheduleEntity schedule = new PaymentScheduleEntity(
-                UUID.randomUUID(), orderId, UUID.randomUUID(), new BigDecimal("100.00"),
-                new BigDecimal("25.00"), "tok_card", ScheduleStatus.ACTIVE, Instant.now()
+                UUID.randomUUID(), orderId, userId, new BigDecimal("100.00"),
+                new BigDecimal("25.00"), "tok_card", ScheduleStatus.ACTIVE, Instant.now(FIXED_CLOCK)
         );
 
         InstallmentEntity installment = new InstallmentEntity(
-                installmentId, 4, new BigDecimal("25.00"), LocalDate.now(), InstallmentStatus.PROCESSING
+                installmentId, 4, new BigDecimal("25.00"), LocalDate.now(FIXED_CLOCK), InstallmentStatus.PROCESSING
         );
         installment.setSchedule(schedule);
 
         when(installmentRepository.findById(installmentId)).thenReturn(Optional.of(installment));
 
         PaymentSettledEvent event = new PaymentSettledEvent(
-                UUID.randomUUID(), orderId, installmentId, new BigDecimal("25.00"), "tx_123", Instant.now()
+                UUID.randomUUID(), UUID.randomUUID(), orderId, userId, installmentId, 4,
+                new BigDecimal("25.00"), "RUB", "tx_123", Instant.now(FIXED_CLOCK)
         );
 
         String jsonPayload = objectMapper.writeValueAsString(event);
@@ -96,20 +102,22 @@ class PaymentSettledListenerTest {
     void shouldMarkInstallmentAndScheduleOverdueOnFailure() throws Exception {
         UUID installmentId = UUID.randomUUID();
         UUID orderId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
         PaymentScheduleEntity schedule = new PaymentScheduleEntity(
-                UUID.randomUUID(), orderId, UUID.randomUUID(), new BigDecimal("100.00"),
-                new BigDecimal("50.00"), "tok_card", ScheduleStatus.ACTIVE, Instant.now()
+                UUID.randomUUID(), orderId, userId, new BigDecimal("100.00"),
+                new BigDecimal("50.00"), "tok_card", ScheduleStatus.ACTIVE, Instant.now(FIXED_CLOCK)
         );
 
         InstallmentEntity installment = new InstallmentEntity(
-                installmentId, 3, new BigDecimal("25.00"), LocalDate.now(), InstallmentStatus.PROCESSING
+                installmentId, 3, new BigDecimal("25.00"), LocalDate.now(FIXED_CLOCK), InstallmentStatus.PROCESSING
         );
         installment.setSchedule(schedule);
 
         when(installmentRepository.findById(installmentId)).thenReturn(Optional.of(installment));
 
         PaymentResultEvent event = new PaymentResultEvent(
-                UUID.randomUUID(), orderId, installmentId, PaymentStatus.FAILED, null, "INSUFFICIENT_FUNDS", Instant.now()
+                UUID.randomUUID(), UUID.randomUUID(), orderId, userId, installmentId, 3,
+                PaymentStatus.FAILED, null, "INSUFFICIENT_FUNDS", Instant.now(FIXED_CLOCK)
         );
 
         String jsonPayload = objectMapper.writeValueAsString(event);

@@ -9,6 +9,7 @@ import com.bnpl.pii.repository.PiiAuditLogRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -18,11 +19,14 @@ public class CustomerProfileTransactionService {
 
     private final CustomerProfileRepository profileRepository;
     private final PiiAuditLogRepository auditLogRepository;
+    private final Clock clock;
 
     public CustomerProfileTransactionService(CustomerProfileRepository profileRepository,
-                                             PiiAuditLogRepository auditLogRepository) {
+                                             PiiAuditLogRepository auditLogRepository,
+                                             Clock clock) {
         this.profileRepository = profileRepository;
         this.auditLogRepository = auditLogRepository;
+        this.clock = clock;
     }
 
     @Transactional
@@ -46,7 +50,7 @@ public class CustomerProfileTransactionService {
                 userId,
                 accessorService,
                 reason,
-                Instant.now()
+                Instant.now(clock)
         );
         auditLogRepository.save(audit);
         return profile;

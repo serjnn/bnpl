@@ -14,8 +14,10 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
@@ -26,6 +28,8 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class BkiBatchExportJobTest {
+
+    private static final Clock FIXED_CLOCK = Clock.fixed(Instant.parse("2026-12-01T10:00:00Z"), ZoneOffset.UTC);
 
     @Mock
     private BkiQueueTransactionService queueTransactionService;
@@ -41,10 +45,10 @@ class BkiBatchExportJobTest {
                 "http://localhost:8085",
                 "0 0 3 * * ?",
                 2,
-                5000,
+                3000,
                 "gost_secret_test"
         );
-        GostXmlExportBuilder xmlBuilder = new GostXmlExportBuilder(properties);
+        GostXmlExportBuilder xmlBuilder = new GostXmlExportBuilder(properties, FIXED_CLOCK);
         batchExportJob = new BkiBatchExportJob(queueTransactionService, customerProfileClient, xmlBuilder, properties);
     }
 

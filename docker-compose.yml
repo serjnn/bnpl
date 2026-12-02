@@ -4,6 +4,7 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: bnpl-postgres
+    command: ["postgres", "-c", "max_connections=200"]
     environment:
       POSTGRES_DB: bnpl_db
       POSTGRES_USER: bnpl_admin
@@ -15,6 +16,23 @@ services:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U bnpl_admin -d bnpl_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  pgbouncer:
+    image: edoburu/pgbouncer:latest
+    container_name: bnpl-pgbouncer
+    ports:
+      - "6432:6432"
+    volumes:
+      - ./docker/pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./docker/pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 6432"]
       interval: 5s
       timeout: 5s
       retries: 5

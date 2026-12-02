@@ -8,12 +8,12 @@ import com.bnpl.checkout.dto.CheckoutRequest;
 import com.bnpl.checkout.dto.CheckoutResponse;
 import com.bnpl.checkout.repository.BnplOrderRepository;
 import com.bnpl.common.crypto.CardUtils;
+import com.bnpl.common.money.InstallmentPlanCalculator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -48,17 +48,19 @@ public class CheckoutService {
      * 4. Short Tx: Finalize order (AUTHORIZED / REJECTED) and write outbox event via CheckoutTransactionService.
      */
     public CheckoutResponse checkout(CheckoutRequest request) {
+        BigDecimal firstShare = InstallmentPlanCalculator.calculateFirstShare(request.totalAmount());
+
         Optional<BnplOrderEntity> existing = orderRepository.findByMerchantOrderId(request.merchantOrderId());
         if (existing.isPresent()) {
             BnplOrderEntity entity = existing.get();
             log.info("Order with merchantOrderId {} already exists with status {}", request.merchantOrderId(), entity.getStatus());
-            BigDecimal firstShare = calculateFirstShare(entity.getTotalAmount());
+            BigDecimal existingFirstShare = InstallmentPlanCalculator.calculateFirstShare(entity.getTotalAmount());
             return new CheckoutResponse(
                     entity.getId(),
                     entity.getMerchantOrderId(),
                     entity.getUserId(),
                     entity.getTotalAmount(),
-                    firstShare,
+                    existingFirstShare,
                     entity.getStatus(),
                     null,
                     null,
@@ -67,7 +69,6 @@ public class CheckoutService {
         }
 
         UUID orderId = UUID.randomUUID();
-        BigDecimal firstShare = calculateFirstShare(request.totalAmount());
 
         // STEP 1 (Short Transaction via dedicated service): Persist order in PAYMENT_PROCESSING state
         transactionService.createInitialOrder(orderId, request);
@@ -97,7 +98,7 @@ public class CheckoutService {
         // STEP 3 (STRICTLY OUTSIDE TRANSACTION): Synchronous call to payment-service (zero DB connection held)
         String idempotencyKey = "checkout-" + orderId;
         PaymentServiceClient.PaymentResult paymentResult = paymentServiceClient.chargeFirstShare(
-                orderId, firstShare, request.pan(), idempotencyKey
+                orderId, request.userId(), firstShare, request.pan(), idempotencyKey
         );
 
         // STEP 4 (Short Transaction via dedicated service): Update order status and atomically write outbox
@@ -114,17 +115,5 @@ public class CheckoutService {
                 paymentResult.cardToken(),
                 finalizedOrder.getCreatedAt()
         );
-    }
-
-    public BnplOrderEntity createInitialOrder(UUID orderId, CheckoutRequest request) {
-        return transactionService.createInitialOrder(orderId, request);
-    }
-
-    public BnplOrderEntity finalizeOrder(UUID orderId, PaymentServiceClient.PaymentResult paymentResult) {
-        return transactionService.finalizeOrder(orderId, paymentResult);
-    }
-
-    private BigDecimal calculateFirstShare(BigDecimal totalAmount) {
-        return totalAmount.multiply(new BigDecimal("0.25")).setScale(2, RoundingMode.HALF_UP);
     }
 }

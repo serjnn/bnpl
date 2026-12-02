@@ -5,18 +5,24 @@ spring:
   application:
     name: ledger-service
 
+  mvc:
+    problemdetails:
+      enabled: true
+
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/bnpl_db?currentSchema=ledger_schema}
-    username: ${SPRING_DATASOURCE_USERNAME:bnpl_admin}
-    password: ${SPRING_DATASOURCE_PASSWORD:BnplSuperSecretDbPass2026!}
+    username: ${SPRING_DATASOURCE_USERNAME:ledger_app}
+    password: ${SPRING_DATASOURCE_PASSWORD:LedgerAppPass2026!}
     driver-class-name: org.postgresql.Driver
     hikari:
       maximum-pool-size: 10
       minimum-idle: 2
       connection-timeout: 30000
+      leak-detection-threshold: 5000
+      connection-init-sql: "SET statement_timeout = 5000; SET lock_timeout = 2000; SET idle_in_transaction_session_timeout = 10000"
 
   jpa:
-    database-platform: org.hibernate.dialect.PostgreSQLDialect
+    open-in-view: false
     hibernate:
       ddl-auto: validate
     properties:
@@ -31,6 +37,8 @@ spring:
     change-log: classpath:db/changelog/db.changelog-master.yaml
     default-schema: ledger_schema
     liquibase-schema: ledger_schema
+    user: ${SPRING_LIQUIBASE_USER:ledger_migrator}
+    password: ${SPRING_LIQUIBASE_PASSWORD:LedgerMigratorPass2026!}
 
   data:
     redis:
@@ -59,3 +67,11 @@ bnpl:
     reconciliation-cron: ${BNPL_RECONCILIATION_CRON:0 30 2 * * ?}
     reconciliation-batch-size: 50
     timeout-ms: 5000
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      paymentService:
+        sliding-window-size: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10000ms

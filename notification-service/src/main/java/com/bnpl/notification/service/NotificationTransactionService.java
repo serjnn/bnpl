@@ -9,6 +9,7 @@ import com.bnpl.notification.repository.ProcessedEventRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -19,18 +20,21 @@ public class NotificationTransactionService {
 
     private final ProcessedEventRepository processedEventRepository;
     private final NotificationRepository notificationRepository;
+    private final Clock clock;
 
     public NotificationTransactionService(ProcessedEventRepository processedEventRepository,
-                                          NotificationRepository notificationRepository) {
+                                          NotificationRepository notificationRepository,
+                                          Clock clock) {
         this.processedEventRepository = processedEventRepository;
         this.notificationRepository = notificationRepository;
+        this.clock = clock;
     }
 
     @Transactional
     public boolean tryClaimEvent(UUID eventId) {
         // FINTECH-CRITICAL: Inbox / Idempotent Consumption — claimEvent atomically reserves eventId
         // in processed_events before dispatching external SMS/Push calls, preventing spam on retries.
-        return processedEventRepository.claimEvent(eventId, Instant.now()) == 1;
+        return processedEventRepository.claimEvent(eventId, Instant.now(clock)) == 1;
     }
 
     @Transactional
@@ -46,7 +50,7 @@ public class NotificationTransactionService {
                 channel,
                 template,
                 status,
-                Instant.now()
+                Instant.now(clock)
         );
         return notificationRepository.save(entity);
     }

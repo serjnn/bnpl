@@ -18,6 +18,7 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
@@ -33,19 +34,22 @@ public class RiskScoringService {
     private final BkiGatewayClient bkiGatewayClient;
     private final CustomerProfileClient customerProfileClient;
     private final ScoringProperties properties;
+    private final Clock clock;
 
     public RiskScoringService(RiskScoringTransactionService transactionService,
                               VelocityCheckService velocityCheckService,
                               BkiReportCacheService bkiCacheService,
                               BkiGatewayClient bkiGatewayClient,
                               CustomerProfileClient customerProfileClient,
-                              ScoringProperties properties) {
+                              ScoringProperties properties,
+                              Clock clock) {
         this.transactionService = transactionService;
         this.velocityCheckService = velocityCheckService;
         this.bkiCacheService = bkiCacheService;
         this.bkiGatewayClient = bkiGatewayClient;
         this.customerProfileClient = customerProfileClient;
         this.properties = properties;
+        this.clock = clock;
     }
 
     /**
@@ -163,7 +167,7 @@ public class RiskScoringService {
                 score,
                 decision,
                 rejectionReason,
-                Instant.now()
+                Instant.now(clock)
         );
 
         try {

@@ -19,7 +19,9 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -33,6 +35,8 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class RiskScoringServiceTest {
+
+    private static final Clock FIXED_CLOCK = Clock.fixed(Instant.parse("2026-12-01T10:00:00Z"), ZoneOffset.UTC);
 
     @Mock
     private ScoringDecisionRepository decisionRepository;
@@ -64,11 +68,12 @@ class RiskScoringServiceTest {
                 5,
                 "http://localhost:8086",
                 "http://localhost:8085",
-                5000
+                1200,
+                800
         );
-        RiskScoringTransactionService txService = new RiskScoringTransactionService(decisionRepository, stopListRepository);
+        RiskScoringTransactionService txService = new RiskScoringTransactionService(decisionRepository, stopListRepository, FIXED_CLOCK);
         scoringService = new RiskScoringService(
-                txService, velocityCheckService, bkiCacheService, bkiGatewayClient, customerProfileClient, properties);
+                txService, velocityCheckService, bkiCacheService, bkiGatewayClient, customerProfileClient, properties, FIXED_CLOCK);
 
         lenient().when(decisionRepository.findByOrderId(any())).thenReturn(Optional.empty());
         lenient().when(stopListRepository.findById(anyString())).thenReturn(Optional.empty());

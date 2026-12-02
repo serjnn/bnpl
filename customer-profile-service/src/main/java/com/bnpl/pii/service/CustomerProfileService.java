@@ -11,6 +11,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -24,13 +25,16 @@ public class CustomerProfileService {
     private final EnvelopeEncryptionService encryptionService;
     private final CustomerProfileTransactionService transactionService;
     private final CustomerProfileRepository profileRepository;
+    private final Clock clock;
 
     public CustomerProfileService(EnvelopeEncryptionService encryptionService,
                                   CustomerProfileTransactionService transactionService,
-                                  CustomerProfileRepository profileRepository) {
+                                  CustomerProfileRepository profileRepository,
+                                  Clock clock) {
         this.encryptionService = encryptionService;
         this.transactionService = transactionService;
         this.profileRepository = profileRepository;
+        this.clock = clock;
     }
 
     /**
@@ -69,7 +73,7 @@ public class CustomerProfileService {
                 envelope.encryptedPiiBlob(),
                 envelope.encryptedDek(),
                 envelope.iv(),
-                Instant.now()
+                Instant.now(clock)
         );
 
         CustomerProfileEntity saved = transactionService.saveProfile(entity);

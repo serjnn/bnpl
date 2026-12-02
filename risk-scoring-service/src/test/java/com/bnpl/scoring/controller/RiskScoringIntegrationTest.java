@@ -52,13 +52,15 @@ class RiskScoringIntegrationTest {
     @DynamicPropertySource
     static void configureProperties(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", () -> postgres.getJdbcUrl() + "&currentSchema=scoring_schema");
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
+        registry.add("spring.datasource.username", () -> "scoring_app");
+        registry.add("spring.datasource.password", () -> "ScoringAppPass2026!");
         registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
         registry.add("spring.jpa.properties.hibernate.default_schema", () -> "scoring_schema");
         registry.add("spring.liquibase.enabled", () -> "true");
         registry.add("spring.liquibase.default-schema", () -> "scoring_schema");
         registry.add("spring.liquibase.liquibase-schema", () -> "scoring_schema");
+        registry.add("spring.liquibase.user", () -> "scoring_migrator");
+        registry.add("spring.liquibase.password", () -> "ScoringMigratorPass2026!");
         registry.add("spring.data.redis.host", redis::getHost);
         registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
         registry.add("spring.data.redis.password", () -> "");

@@ -5,18 +5,24 @@ spring:
   application:
     name: checkout-service
 
+  mvc:
+    problemdetails:
+      enabled: true
+
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/bnpl_db?currentSchema=checkout_schema}
-    username: ${SPRING_DATASOURCE_USERNAME:bnpl_admin}
-    password: ${SPRING_DATASOURCE_PASSWORD:BnplSuperSecretDbPass2026!}
+    username: ${SPRING_DATASOURCE_USERNAME:checkout_app}
+    password: ${SPRING_DATASOURCE_PASSWORD:CheckoutAppPass2026!}
     driver-class-name: org.postgresql.Driver
     hikari:
       maximum-pool-size: 10
       minimum-idle: 2
       connection-timeout: 30000
+      leak-detection-threshold: 5000
+      connection-init-sql: "SET statement_timeout = 5000; SET lock_timeout = 2000; SET idle_in_transaction_session_timeout = 10000"
 
   jpa:
-    database-platform: org.hibernate.dialect.PostgreSQLDialect
+    open-in-view: false
     hibernate:
       ddl-auto: validate
     properties:
@@ -31,6 +37,8 @@ spring:
     change-log: classpath:db/changelog/db.changelog-master.yaml
     default-schema: checkout_schema
     liquibase-schema: checkout_schema
+    user: ${SPRING_LIQUIBASE_USER:checkout_migrator}
+    password: ${SPRING_LIQUIBASE_PASSWORD:CheckoutMigratorPass2026!}
 
   kafka:
     bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
@@ -48,4 +56,17 @@ bnpl:
     payment-service-url: ${PAYMENT_SERVICE_URL:http://localhost:8082/v1/payments/charge}
     risk-scoring-service-url: ${RISK_SCORING_SERVICE_URL:http://localhost:8087/v1/scoring/evaluate}
     blind-index-pepper: ${CARD_BLIND_INDEX_PEPPER:pep_1a2b3c4d5e6f7g8h9i0j1k2l3m4n5o6p}
-    timeout-ms: 5000
+    payment-timeout-ms: 5000
+    scoring-timeout-ms: 2500
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      paymentService:
+        sliding-window-size: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10000ms
+      riskScoringService:
+        sliding-window-size: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10000ms

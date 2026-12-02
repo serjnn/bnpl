@@ -140,3 +140,12 @@
   - REST endpoints: `GET /v1/notifications/user/{userId}`, `POST /v1/notifications/send`.
   - Unit tests (`NotificationServiceTest`) + PostgreSQL 16 Testcontainers integration test (`NotificationIntegrationTest`) verifying duplicate Kafka event deduplication (2 tests passed).
 - [x] Updated `README.md` with the 8-service architecture diagram, engineering standards, startup commands, and E2E verification scenarios (`curl` + SQL across all 8 schemas).
+
+
+### Phase R1: Foundations & Infra Hardening
+- [x] Provisioned least-privilege per-service PostgreSQL roles (`*_migrator` for Liquibase DDL, `*_app` for runtime) with hardened `public` schema in `docker/postgres/init.sql`, PgBouncer connection pooling (`6432`) in `docker-compose.yml` + `docker/pgbouncer/`, and per-service `init-test.sql`.
+- [x] Hardened all 8 `application.yml` configs: `spring.jpa.open-in-view: false`, `spring.mvc.problemdetails.enabled: true`, Hikari `leak-detection-threshold: 5000`, `statement_timeout`/`lock_timeout`/`idle_in_transaction_session_timeout`, and aligned downstream HTTP timeouts + Resilience4j circuit breakers / rate limiter.
+- [x] Removed `com.h2database:h2` from `payment-service`, `checkout-service`, and `schedule-service`; verified PostgreSQL 16 Testcontainers + Liquibase across all modules.
+- [x] Implemented `Persistable<UUID>` on Phase 1–4 entities (`BnplOrderEntity`, `checkout/OutboxMessageEntity`, `PaymentIntentEntity`, `payment/OutboxMessageEntity`, `PaymentScheduleEntity`, `InstallmentEntity`) and verified zero pre-`INSERT` `SELECT` statements via Hibernate Statistics.
+- [x] Upgraded `common-contracts`: added `EventEnvelope<T>`, enriched `OrderAuthorizedEvent`, `PaymentSettledEvent`, `PaymentResultEvent`, and `ProcessPaymentCommand` (`eventId`, `userId`, `installmentNumber`, `currency`), added shared `InstallmentPlanCalculator` (`RoundingMode.DOWN` + minimum `4.00 RUB`), validated PAN digits + Luhn helper in `CardUtils`, and added shared `CorrelationIdFilter`, pooled Apache HttpClient 5 `BnplRestClientFactory`, and RFC 7807 `BnplProblemDetailSupport`.
+- [x] Injected UTC `Clock` across services and replaced all 8 `*ExceptionHandler`s (including new `ScheduleExceptionHandler`) with `ProblemDetail` handlers that hide internal 5xx details behind opaque `errorId`s.

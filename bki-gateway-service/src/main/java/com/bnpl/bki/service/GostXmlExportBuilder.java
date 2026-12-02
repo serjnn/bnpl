@@ -6,15 +6,18 @@ import com.bnpl.bki.dto.CustomerPiiResponse;
 import com.bnpl.common.crypto.HmacUtils;
 import org.springframework.stereotype.Component;
 
+import java.time.Clock;
 import java.time.Instant;
 
 @Component
 public class GostXmlExportBuilder {
 
     private final BkiProperties properties;
+    private final Clock clock;
 
-    public GostXmlExportBuilder(BkiProperties properties) {
+    public GostXmlExportBuilder(BkiProperties properties, Clock clock) {
         this.properties = properties;
+        this.clock = clock;
     }
 
     /**
@@ -24,7 +27,7 @@ public class GostXmlExportBuilder {
         String body = "<BkiReport218FZ version=\"1.0\">"
                 + "<Header>"
                 + "<MessageId>" + escapeXml(item.getId().toString()) + "</MessageId>"
-                + "<Timestamp>" + escapeXml(Instant.now().toString()) + "</Timestamp>"
+                + "<Timestamp>" + escapeXml(Instant.now(clock).toString()) + "</Timestamp>"
                 + "<SourceSystem>BNPL-PLATFORM</SourceSystem>"
                 + "</Header>"
                 + "<Subject>"

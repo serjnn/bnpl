@@ -3,6 +3,7 @@ package com.bnpl.schedule.service;
 import com.bnpl.common.constants.KafkaTopics;
 import com.bnpl.common.enums.InstallmentStatus;
 import com.bnpl.common.events.ProcessPaymentCommand;
+import com.bnpl.common.money.InstallmentPlanCalculator;
 import com.bnpl.schedule.domain.InstallmentEntity;
 import com.bnpl.schedule.repository.InstallmentRepository;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -17,6 +18,7 @@ import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
@@ -31,33 +33,28 @@ public class NightlyBillingScheduler {
     private final InstallmentStateService installmentStateService;
     private final KafkaTemplate<String, String> kafkaTemplate;
     private final ObjectMapper objectMapper;
+    private final Clock clock;
     private final int batchSize;
 
     public NightlyBillingScheduler(InstallmentRepository installmentRepository,
                                    InstallmentStateService installmentStateService,
                                    KafkaTemplate<String, String> kafkaTemplate,
                                    ObjectMapper objectMapper,
+                                   Clock clock,
                                    @Value("${bnpl.billing.batch-size:50}") int batchSize) {
         this.installmentRepository = installmentRepository;
         this.installmentStateService = installmentStateService;
         this.kafkaTemplate = kafkaTemplate;
         this.objectMapper = objectMapper;
+        this.clock = clock;
         this.batchSize = batchSize;
     }
 
-    /**
-     * Nightly distributed billing job with ShedLock.
-     * Uses strictly Keyset/Cursor pagination to prevent OFFSET/LIMIT table scans.
-     *
-     * STRICT TRANSACTION BOUNDARIES:
-     * 1. Short Tx per installment: mark as PROCESSING and enforce optimistic locking (@Version).
-     * 2. STRICTLY OUTSIDE Tx: publish ProcessPaymentCommand to Kafka over network (zero DB connection held).
-     */
     @Scheduled(cron = "${bnpl.billing.cron:0 0 1 * * ?}")
     @SchedulerLock(name = "nightlyBillingLock", lockAtMostFor = "10m", lockAtLeastFor = "10s")
     public int executeBillingJob() {
         log.info("Starting nightly billing job using keyset/cursor pagination...");
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(clock);
         UUID lastSeenId = null;
         int totalProcessed = 0;
 
@@ -76,13 +73,11 @@ public class NightlyBillingScheduler {
             for (InstallmentEntity installment : batch) {
                 lastSeenId = installment.getId();
                 try {
-                    // STEP 1: Short DB transaction to advance state and check optimistic lock
                     InstallmentEntity updated = installmentStateService.markAsProcessing(installment.getId());
                     if (updated == null) {
                         continue;
                     }
 
-                    // STEP 2: Network I/O STRICTLY OUTSIDE ANY DB TRANSACTION
                     dispatchPaymentCommand(updated);
                     totalProcessed++;
                 } catch (ObjectOptimisticLockingFailureException e) {
@@ -97,19 +92,19 @@ public class NightlyBillingScheduler {
         return totalProcessed;
     }
 
-    /**
-     * Dispatches payment command to Kafka over the network.
-     * STRICTLY OUTSIDE ANY DATABASE TRANSACTION.
-     */
     public void dispatchPaymentCommand(InstallmentEntity installment) {
         UUID paymentIntentId = UUID.randomUUID();
         String idempotencyKey = "billing-" + installment.getId() + "-v" + installment.getVersion();
 
         ProcessPaymentCommand command = new ProcessPaymentCommand(
+                UUID.randomUUID(),
                 paymentIntentId,
                 installment.getSchedule().getOrderId(),
+                installment.getSchedule().getUserId(),
                 installment.getId(),
+                installment.getInstallmentNumber(),
                 installment.getAmount(),
+                InstallmentPlanCalculator.DEFAULT_CURRENCY,
                 installment.getSchedule().getCardToken(),
                 idempotencyKey
         );

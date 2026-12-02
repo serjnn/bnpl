@@ -6,8 +6,13 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PostPersist;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import jakarta.persistence.Version;
+import org.springframework.data.domain.Persistable;
+
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Objects;
@@ -15,7 +20,7 @@ import java.util.UUID;
 
 @Entity
 @Table(name = "bnpl_orders", schema = "checkout_schema")
-public class BnplOrderEntity {
+public class BnplOrderEntity implements Persistable<UUID> {
 
     @Id
     @Column(name = "id", nullable = false, updatable = false)
@@ -41,7 +46,11 @@ public class BnplOrderEntity {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    @Transient
+    private boolean newEntity = true;
+
     protected BnplOrderEntity() {
+        this.newEntity = false;
     }
 
     public BnplOrderEntity(UUID id,
@@ -59,16 +68,28 @@ public class BnplOrderEntity {
         this.version = 0L;
     }
 
+    @PostPersist
+    @PostLoad
+    void markNotNew() {
+        this.newEntity = false;
+    }
+
+    @Override
+    public UUID getId() {
+        return id;
+    }
+
+    @Override
+    public boolean isNew() {
+        return newEntity;
+    }
+
     public void markAuthorized() {
         this.status = OrderStatus.AUTHORIZED;
     }
 
     public void markRejected() {
         this.status = OrderStatus.REJECTED;
-    }
-
-    public UUID getId() {
-        return id;
     }
 
     public String getMerchantOrderId() {

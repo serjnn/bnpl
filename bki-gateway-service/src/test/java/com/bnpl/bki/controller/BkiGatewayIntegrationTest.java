@@ -52,13 +52,15 @@ class BkiGatewayIntegrationTest {
     @DynamicPropertySource
     static void configureProperties(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", () -> postgres.getJdbcUrl() + "&currentSchema=bki_schema");
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
+        registry.add("spring.datasource.username", () -> "bki_app");
+        registry.add("spring.datasource.password", () -> "BkiAppPass2026!");
         registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
         registry.add("spring.jpa.properties.hibernate.default_schema", () -> "bki_schema");
         registry.add("spring.liquibase.enabled", () -> "true");
         registry.add("spring.liquibase.default-schema", () -> "bki_schema");
         registry.add("spring.liquibase.liquibase-schema", () -> "bki_schema");
+        registry.add("spring.liquibase.user", () -> "bki_migrator");
+        registry.add("spring.liquibase.password", () -> "BkiMigratorPass2026!");
         registry.add("spring.kafka.listener.auto-startup", () -> "false");
     }
 

@@ -54,6 +54,16 @@ class CardUtilsTest {
     }
 
     @Test
+    void shouldValidatePanDigitsLengthAndLuhn() {
+        assertThat(CardUtils.isValidLuhn("4111 1111 1111 1111")).isTrue();
+        assertThat(CardUtils.isValidLuhn("4111 2222 3333 4444")).isFalse();
+        assertThatThrownBy(() -> CardUtils.maskCard("123456"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> CardUtils.calculateBlindHash("4111abcd33334444", PEPPER))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void shouldHandleNullInputs() {
         assertThat(CardUtils.maskCard(null)).isNull();
         assertThatThrownBy(() -> CardUtils.calculateBlindHash(null, PEPPER))

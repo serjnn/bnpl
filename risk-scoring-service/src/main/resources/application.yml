@@ -5,18 +5,24 @@ spring:
   application:
     name: risk-scoring-service
 
+  mvc:
+    problemdetails:
+      enabled: true
+
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/bnpl_db?currentSchema=scoring_schema}
-    username: ${SPRING_DATASOURCE_USERNAME:bnpl_admin}
-    password: ${SPRING_DATASOURCE_PASSWORD:BnplSuperSecretDbPass2026!}
+    username: ${SPRING_DATASOURCE_USERNAME:scoring_app}
+    password: ${SPRING_DATASOURCE_PASSWORD:ScoringAppPass2026!}
     driver-class-name: org.postgresql.Driver
     hikari:
       maximum-pool-size: 10
       minimum-idle: 2
       connection-timeout: 30000
+      leak-detection-threshold: 5000
+      connection-init-sql: "SET statement_timeout = 5000; SET lock_timeout = 2000; SET idle_in_transaction_session_timeout = 10000"
 
   jpa:
-    database-platform: org.hibernate.dialect.PostgreSQLDialect
+    open-in-view: false
     hibernate:
       ddl-auto: validate
     properties:
@@ -31,13 +37,15 @@ spring:
     change-log: classpath:db/changelog/db.changelog-master.yaml
     default-schema: scoring_schema
     liquibase-schema: scoring_schema
+    user: ${SPRING_LIQUIBASE_USER:scoring_migrator}
+    password: ${SPRING_LIQUIBASE_PASSWORD:ScoringMigratorPass2026!}
 
   data:
     redis:
       host: ${SPRING_DATA_REDIS_HOST:localhost}
       port: ${SPRING_DATA_REDIS_PORT:6379}
       password: ${SPRING_DATA_REDIS_PASSWORD:BnplRedisSecretPass2026!}
-      timeout: 2000ms
+      timeout: 1000ms
 
 bnpl:
   scoring:
@@ -48,4 +56,17 @@ bnpl:
     max-velocity-attempts: 5
     bki-gateway-url: ${BKI_GATEWAY_URL:http://localhost:8086}
     customer-profile-url: ${CUSTOMER_PROFILE_URL:http://localhost:8085}
-    timeout-ms: 5000
+    bki-timeout-ms: 1200
+    customer-profile-timeout-ms: 800
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      bkiGatewayService:
+        sliding-window-size: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10000ms
+      customerProfileService:
+        sliding-window-size: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10000ms

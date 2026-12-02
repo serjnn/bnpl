@@ -18,6 +18,9 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -31,6 +34,8 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class ReconciliationJobTest {
+
+    private static final Clock FIXED_CLOCK = Clock.fixed(Instant.parse("2026-12-01T10:00:00Z"), ZoneOffset.UTC);
 
     @Mock
     private PaymentReconciliationClient paymentReconciliationClient;
@@ -58,7 +63,8 @@ class ReconciliationJobTest {
         ReconciliationTransactionService txService = new ReconciliationTransactionService(
                 ledgerLineRepository,
                 journalEntryRepository,
-                quarantineRepository
+                quarantineRepository,
+                FIXED_CLOCK
         );
         reconciliationJob = new ReconciliationJob(paymentReconciliationClient, txService, properties);
     }

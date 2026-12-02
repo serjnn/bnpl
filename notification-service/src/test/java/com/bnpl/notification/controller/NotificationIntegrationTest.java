@@ -45,13 +45,15 @@ class NotificationIntegrationTest {
     @DynamicPropertySource
     static void configureProperties(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", () -> postgres.getJdbcUrl() + "&currentSchema=notification_schema");
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
+        registry.add("spring.datasource.username", () -> "notification_app");
+        registry.add("spring.datasource.password", () -> "NotificationAppPass2026!");
         registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
         registry.add("spring.jpa.properties.hibernate.default_schema", () -> "notification_schema");
         registry.add("spring.liquibase.enabled", () -> "true");
         registry.add("spring.liquibase.default-schema", () -> "notification_schema");
         registry.add("spring.liquibase.liquibase-schema", () -> "notification_schema");
+        registry.add("spring.liquibase.user", () -> "notification_migrator");
+        registry.add("spring.liquibase.password", () -> "NotificationMigratorPass2026!");
         registry.add("spring.kafka.listener.auto-startup", () -> "false");
     }
 
@@ -74,7 +76,7 @@ class NotificationIntegrationTest {
         UUID contractId = UUID.randomUUID();
 
         OrderAuthorizedEvent authEvent = new OrderAuthorizedEvent(
-                orderId, userId, "ORD-NOTIF-1", new BigDecimal("100.00"), "tok_123", Instant.now());
+                UUID.randomUUID(), orderId, userId, "ORD-NOTIF-1", new BigDecimal("100.00"), "RUB", "tok_123", Instant.now());
         InstallmentOverdueEvent overdueEvent = new InstallmentOverdueEvent(
                 UUID.randomUUID(), contractId, orderId, userId, UUID.randomUUID(), 2,
                 new BigDecimal("25.00"), "INSUFFICIENT_FUNDS", Instant.now());

@@ -5,18 +5,24 @@ spring:
   application:
     name: schedule-service
 
+  mvc:
+    problemdetails:
+      enabled: true
+
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/bnpl_db?currentSchema=schedule_schema}
-    username: ${SPRING_DATASOURCE_USERNAME:bnpl_admin}
-    password: ${SPRING_DATASOURCE_PASSWORD:BnplSuperSecretDbPass2026!}
+    username: ${SPRING_DATASOURCE_USERNAME:schedule_app}
+    password: ${SPRING_DATASOURCE_PASSWORD:ScheduleAppPass2026!}
     driver-class-name: org.postgresql.Driver
     hikari:
       maximum-pool-size: 10
       minimum-idle: 2
       connection-timeout: 30000
+      leak-detection-threshold: 5000
+      connection-init-sql: "SET statement_timeout = 5000; SET lock_timeout = 2000; SET idle_in_transaction_session_timeout = 10000"
 
   jpa:
-    database-platform: org.hibernate.dialect.PostgreSQLDialect
+    open-in-view: false
     hibernate:
       ddl-auto: validate
     properties:
@@ -31,6 +37,8 @@ spring:
     change-log: classpath:db/changelog/db.changelog-master.yaml
     default-schema: schedule_schema
     liquibase-schema: schedule_schema
+    user: ${SPRING_LIQUIBASE_USER:schedule_migrator}
+    password: ${SPRING_LIQUIBASE_PASSWORD:ScheduleMigratorPass2026!}
 
   data:
     redis:

@@ -29,8 +29,11 @@ public class PaymentCommandListener {
             ProcessPaymentCommand command = objectMapper.readValue(messagePayload, ProcessPaymentCommand.class);
             ChargeRequest chargeRequest = new ChargeRequest(
                     command.orderId(),
+                    command.userId(),
                     command.installmentId(),
+                    command.installmentNumber(),
                     command.amount(),
+                    command.currency(),
                     null,
                     command.cardToken(),
                     command.idempotencyKey()

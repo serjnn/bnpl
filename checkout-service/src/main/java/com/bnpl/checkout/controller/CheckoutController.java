@@ -5,6 +5,7 @@ import com.bnpl.checkout.dto.CheckoutRequest;
 import com.bnpl.checkout.dto.CheckoutResponse;
 import com.bnpl.checkout.repository.BnplOrderRepository;
 import com.bnpl.checkout.service.CheckoutService;
+import com.bnpl.common.money.InstallmentPlanCalculator;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -15,7 +16,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.util.UUID;
 
 @RestController
@@ -45,7 +45,7 @@ public class CheckoutController {
     }
 
     private CheckoutResponse toResponse(BnplOrderEntity entity) {
-        BigDecimal firstShare = entity.getTotalAmount().multiply(new BigDecimal("0.25")).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal firstShare = InstallmentPlanCalculator.calculateFirstShare(entity.getTotalAmount());
         return new CheckoutResponse(
                 entity.getId(),
                 entity.getMerchantOrderId(),

@@ -13,7 +13,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -26,6 +28,8 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class NotificationServiceTest {
+
+    private static final Clock FIXED_CLOCK = Clock.fixed(Instant.parse("2026-12-01T10:00:00Z"), ZoneOffset.UTC);
 
     @Mock
     private ProcessedEventRepository processedEventRepository;
@@ -40,7 +44,7 @@ class NotificationServiceTest {
     void setUp() {
         gateway = spy(new MockNotificationGateway(new NotificationProperties("MOCK_SMS", "MOCK_PUSH")));
         NotificationTransactionService txService = new NotificationTransactionService(
-                processedEventRepository, notificationRepository);
+                processedEventRepository, notificationRepository, FIXED_CLOCK);
         notificationService = new NotificationService(txService, gateway);
     }
 

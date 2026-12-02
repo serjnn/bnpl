@@ -1,8 +1,8 @@
 package com.bnpl.checkout.config;
 
+import com.bnpl.common.web.BnplRestClientFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
 import java.time.Duration;
@@ -10,14 +10,19 @@ import java.time.Duration;
 @Configuration
 public class RestClientConfig {
 
-    @Bean
-    public RestClient restClient(CheckoutProperties properties) {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofMillis(2000));
-        factory.setReadTimeout(Duration.ofMillis(properties.timeoutMs()));
+    @Bean("paymentRestClient")
+    public RestClient paymentRestClient(CheckoutProperties properties) {
+        return BnplRestClientFactory.create(
+                Duration.ofMillis(1000),
+                Duration.ofMillis(properties.paymentTimeoutMs())
+        );
+    }
 
-        return RestClient.builder()
-                .requestFactory(factory)
-                .build();
+    @Bean("scoringRestClient")
+    public RestClient scoringRestClient(CheckoutProperties properties) {
+        return BnplRestClientFactory.create(
+                Duration.ofMillis(800),
+                Duration.ofMillis(properties.scoringTimeoutMs())
+        );
     }
 }

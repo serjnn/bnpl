@@ -24,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -43,17 +44,20 @@ public class DoubleEntryLedgerService {
     private final LedgerLineRepository ledgerLineRepository;
     private final ProcessedEventRepository processedEventRepository;
     private final LedgerProperties ledgerProperties;
+    private final Clock clock;
 
     public DoubleEntryLedgerService(LedgerAccountRepository accountRepository,
                                     JournalEntryRepository journalEntryRepository,
                                     LedgerLineRepository ledgerLineRepository,
                                     ProcessedEventRepository processedEventRepository,
-                                    LedgerProperties ledgerProperties) {
+                                    LedgerProperties ledgerProperties,
+                                    Clock clock) {
         this.accountRepository = accountRepository;
         this.journalEntryRepository = journalEntryRepository;
         this.ledgerLineRepository = ledgerLineRepository;
         this.processedEventRepository = processedEventRepository;
         this.ledgerProperties = ledgerProperties;
+        this.clock = clock;
     }
 
     /**
@@ -67,7 +71,7 @@ public class DoubleEntryLedgerService {
         // FINTECH-CRITICAL: Inbox / Idempotent Consumption — claimEvent atomically records eventId
         // inside the same DB transaction as the journal write, guaranteeing exactly-once accounting
         // effects despite Kafka at-least-once redeliveries.
-        if (processedEventRepository.claimEvent(eventId, Instant.now()) == 0) {
+        if (processedEventRepository.claimEvent(eventId, Instant.now(clock)) == 0) {
             log.info("Skipping duplicate ORDER_AUTHORIZED event {} for order {}", eventId, event.orderId());
             return null;
         }
@@ -95,7 +99,7 @@ public class DoubleEntryLedgerService {
     public JournalEntryEntity recordPaymentSettled(UUID eventId, PaymentSettledEvent event) {
         // FINTECH-CRITICAL: Inbox / Idempotent Consumption — claimEvent prevents double-crediting
         // customer receivables if PAYMENT_SETTLED is delivered more than once.
-        if (processedEventRepository.claimEvent(eventId, Instant.now()) == 0) {
+        if (processedEventRepository.claimEvent(eventId, Instant.now(clock)) == 0) {
             log.info("Skipping duplicate PAYMENT_SETTLED event {} for paymentIntent {}",
                     eventId, event.paymentIntentId());
             return null;
@@ -130,7 +134,7 @@ public class DoubleEntryLedgerService {
                 referenceId,
                 eventType,
                 status,
-                Instant.now()
+                Instant.now(clock)
         );
 
         for (PostingLine line : postingLines) {

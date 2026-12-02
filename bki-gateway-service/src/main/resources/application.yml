@@ -5,18 +5,24 @@ spring:
   application:
     name: bki-gateway-service
 
+  mvc:
+    problemdetails:
+      enabled: true
+
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/bnpl_db?currentSchema=bki_schema}
-    username: ${SPRING_DATASOURCE_USERNAME:bnpl_admin}
-    password: ${SPRING_DATASOURCE_PASSWORD:BnplSuperSecretDbPass2026!}
+    username: ${SPRING_DATASOURCE_USERNAME:bki_app}
+    password: ${SPRING_DATASOURCE_PASSWORD:BkiAppPass2026!}
     driver-class-name: org.postgresql.Driver
     hikari:
       maximum-pool-size: 10
       minimum-idle: 2
       connection-timeout: 30000
+      leak-detection-threshold: 5000
+      connection-init-sql: "SET statement_timeout = 5000; SET lock_timeout = 2000; SET idle_in_transaction_session_timeout = 10000"
 
   jpa:
-    database-platform: org.hibernate.dialect.PostgreSQLDialect
+    open-in-view: false
     hibernate:
       ddl-auto: validate
     properties:
@@ -31,6 +37,8 @@ spring:
     change-log: classpath:db/changelog/db.changelog-master.yaml
     default-schema: bki_schema
     liquibase-schema: bki_schema
+    user: ${SPRING_LIQUIBASE_USER:bki_migrator}
+    password: ${SPRING_LIQUIBASE_PASSWORD:BkiMigratorPass2026!}
 
   data:
     redis:
@@ -54,5 +62,13 @@ bnpl:
     customer-profile-url: ${CUSTOMER_PROFILE_URL:http://localhost:8085}
     export-cron: ${BNPL_BKI_EXPORT_CRON:0 0 3 * * ?}
     export-batch-size: 50
-    timeout-ms: 5000
+    timeout-ms: 3000
     gost-signing-secret: ${BKI_GOST_SIGNING_SECRET:gost_mock_signing_key_218fz_2026}
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      customerProfileService:
+        sliding-window-size: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10000ms

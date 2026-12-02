@@ -39,8 +39,11 @@ public class PaymentController {
                 .map(entity -> new ChargeResponse(
                         entity.getId(),
                         entity.getOrderId(),
+                        entity.getUserId(),
                         entity.getInstallmentId(),
+                        entity.getInstallmentNumber(),
                         entity.getAmount(),
+                        entity.getCurrency(),
                         entity.getStatus(),
                         entity.getExternalTxId(),
                         entity.getCardMask(),

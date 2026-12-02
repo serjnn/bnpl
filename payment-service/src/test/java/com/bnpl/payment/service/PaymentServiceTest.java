@@ -21,7 +21,9 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -34,6 +36,8 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class PaymentServiceTest {
+
+    private static final Clock FIXED_CLOCK = Clock.fixed(Instant.parse("2026-12-01T12:00:00Z"), ZoneOffset.UTC);
 
     @Mock
     private PaymentIntentRepository paymentIntentRepository;
@@ -60,7 +64,8 @@ class PaymentServiceTest {
         transactionService = new PaymentTransactionService(
                 paymentIntentRepository,
                 outboxMessageRepository,
-                objectMapper
+                objectMapper,
+                FIXED_CLOCK
         );
 
         paymentService = new PaymentService(
@@ -75,11 +80,15 @@ class PaymentServiceTest {
     @Test
     void shouldProcessChargeSuccessfullyAndWriteOutbox() {
         UUID orderId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
         String idempotencyKey = "idemp_order_1";
         ChargeRequest request = new ChargeRequest(
                 orderId,
+                userId,
                 null,
+                1,
                 new BigDecimal("25.00"),
+                "RUB",
                 "4111 2222 3333 4444",
                 null,
                 idempotencyKey
@@ -102,55 +111,65 @@ class PaymentServiceTest {
                             id,
                             idempotencyKey,
                             orderId,
+                            userId,
                             null,
+                            1,
                             new BigDecimal("25.00"),
+                            "RUB",
                             "411122******4444",
                             "tok_test",
                             "blind_hash_test",
                             PaymentStatus.PROCESSING,
-                            Instant.now()
+                            Instant.now(FIXED_CLOCK)
                     ));
                 });
 
         ChargeResponse response = paymentService.processCharge(request);
 
         assertThat(response).isNotNull();
+        assertThat(response.userId()).isEqualTo(userId);
         assertThat(response.status()).isEqualTo(PaymentStatus.SUCCEEDED);
         assertThat(response.externalTxId()).isEqualTo("tx_12345");
         assertThat(response.cardMask()).isEqualTo("411122******4444");
 
-        // Verify outbox message saved
         ArgumentCaptor<OutboxMessageEntity> outboxCaptor = ArgumentCaptor.forClass(OutboxMessageEntity.class);
         verify(outboxMessageRepository).save(outboxCaptor.capture());
         OutboxMessageEntity savedOutbox = outboxCaptor.getValue();
         assertThat(savedOutbox.getTopic()).isEqualTo("bnpl.payments.results");
         assertThat(savedOutbox.getPayload()).contains("tx_12345");
+        assertThat(savedOutbox.getPayload()).contains(userId.toString());
 
-        // Verify response cached
         verify(idempotencyService).saveResponse(eq(idempotencyKey), any(ChargeResponse.class));
     }
 
     @Test
     void shouldReturnCachedResponseWhenIdempotencyKeyExists() {
         String idempotencyKey = "idemp_cached";
+        UUID userId = UUID.randomUUID();
         ChargeResponse cached = new ChargeResponse(
                 UUID.randomUUID(),
                 UUID.randomUUID(),
+                userId,
                 null,
+                1,
                 new BigDecimal("25.00"),
+                "RUB",
                 PaymentStatus.SUCCEEDED,
                 "tx_cached_123",
                 "411122******4444",
                 "tok_123",
-                Instant.now()
+                Instant.now(FIXED_CLOCK)
         );
 
         when(idempotencyService.getCachedResponse(idempotencyKey)).thenReturn(Optional.of(cached));
 
         ChargeRequest request = new ChargeRequest(
                 cached.orderId(),
+                userId,
                 null,
+                1,
                 cached.amount(),
+                "RUB",
                 "4111 2222 3333 4444",
                 null,
                 idempotencyKey
@@ -166,11 +185,15 @@ class PaymentServiceTest {
     @Test
     void shouldHandleBankDeclineGracefully() {
         UUID orderId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
         String idempotencyKey = "idemp_declined";
         ChargeRequest request = new ChargeRequest(
                 orderId,
+                userId,
                 null,
+                1,
                 new BigDecimal("25.00"),
+                "RUB",
                 "4111 2222 3333 0000",
                 null,
                 idempotencyKey
@@ -193,13 +216,16 @@ class PaymentServiceTest {
                             id,
                             idempotencyKey,
                             orderId,
+                            userId,
                             null,
+                            1,
                             new BigDecimal("25.00"),
+                            "RUB",
                             "411122******0000",
                             "tok_test",
                             "blind_hash_test",
                             PaymentStatus.PROCESSING,
-                            Instant.now()
+                            Instant.now(FIXED_CLOCK)
                     ));
                 });
 
@@ -209,7 +235,6 @@ class PaymentServiceTest {
         assertThat(response.status()).isEqualTo(PaymentStatus.FAILED);
         assertThat(response.externalTxId()).isEqualTo("INSUFFICIENT_FUNDS");
 
-        // Verify failure outbox message saved
         verify(outboxMessageRepository).save(any(OutboxMessageEntity.class));
     }
 }

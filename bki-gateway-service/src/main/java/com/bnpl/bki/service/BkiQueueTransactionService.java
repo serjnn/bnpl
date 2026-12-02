@@ -14,6 +14,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -26,13 +27,16 @@ public class BkiQueueTransactionService {
     private final BkiExportQueueRepository queueRepository;
     private final ProcessedEventRepository processedEventRepository;
     private final ObjectMapper objectMapper;
+    private final Clock clock;
 
     public BkiQueueTransactionService(BkiExportQueueRepository queueRepository,
                                       ProcessedEventRepository processedEventRepository,
-                                      ObjectMapper objectMapper) {
+                                      ObjectMapper objectMapper,
+                                      Clock clock) {
         this.queueRepository = queueRepository;
         this.processedEventRepository = processedEventRepository;
         this.objectMapper = objectMapper;
+        this.clock = clock;
     }
 
     /**
@@ -46,7 +50,8 @@ public class BkiQueueTransactionService {
                                              Object payloadObject) {
         // FINTECH-CRITICAL: Inbox / Idempotent Consumption — claimEvent prevents duplicate BKI
         // credit-history submissions if Kafka redelivers a contract event.
-        if (processedEventRepository.claimEvent(eventId, Instant.now()) == 0) {
+        Instant now = Instant.now(clock);
+        if (processedEventRepository.claimEvent(eventId, now) == 0) {
             log.info("Skipping duplicate BKI event {} ({}) for contract {}", eventId, eventType, contractId);
             return null;
         }
@@ -60,7 +65,7 @@ public class BkiQueueTransactionService {
                     eventType,
                     payloadJson,
                     ExportStatus.PENDING,
-                    Instant.now()
+                    now
             );
             return queueRepository.save(entity);
         } catch (JsonProcessingException e) {

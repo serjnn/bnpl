@@ -2,6 +2,7 @@ package com.bnpl.ledger.client;
 
 import com.bnpl.ledger.config.LedgerProperties;
 import com.bnpl.ledger.dto.SettledOrderSummary;
+import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.ParameterizedTypeReference;
@@ -24,8 +25,8 @@ public class PaymentReconciliationClient {
     private final RestClient restClient;
     private final LedgerProperties properties;
 
-    public PaymentReconciliationClient(RestClient restClient, LedgerProperties properties) {
-        this.restClient = restClient;
+    public PaymentReconciliationClient(RestClient paymentReconciliationRestClient, LedgerProperties properties) {
+        this.restClient = paymentReconciliationRestClient;
         this.properties = properties;
     }
 
@@ -33,6 +34,7 @@ public class PaymentReconciliationClient {
      * Fetches a keyset-paginated batch of settled order totals from payment-service.
      * Must only be called outside any database transaction.
      */
+    @CircuitBreaker(name = "paymentService")
     public List<SettledOrderSummary> fetchSettledOrdersBatch(UUID lastSeenOrderId, int limit) {
         UriComponentsBuilder uriBuilder = UriComponentsBuilder
                 .fromHttpUrl(properties.paymentServiceUrl())

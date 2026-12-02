@@ -22,7 +22,9 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -37,6 +39,8 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class DoubleEntryLedgerServiceTest {
+
+    private static final Clock FIXED_CLOCK = Clock.fixed(Instant.parse("2026-12-01T10:00:00Z"), ZoneOffset.UTC);
 
     @Mock
     private LedgerAccountRepository accountRepository;
@@ -71,7 +75,8 @@ class DoubleEntryLedgerServiceTest {
                 journalEntryRepository,
                 ledgerLineRepository,
                 processedEventRepository,
-                properties
+                properties,
+                FIXED_CLOCK
         );
 
         receivables = new LedgerAccountEntity(UUID.randomUUID(), LedgerAccountCodes.ASSET_RECEIVABLES, AccountType.ASSET);
@@ -117,9 +122,8 @@ class DoubleEntryLedgerServiceTest {
     void shouldRecordPennyExactMdrForOrderAuthorized() {
         UUID eventId = UUID.randomUUID();
         UUID orderId = UUID.randomUUID();
-        // 100.13 * 0.04 = 4.0052 -> HALF_UP = 4.01; merchant payable = 100.13 - 4.01 = 96.12
         OrderAuthorizedEvent event = new OrderAuthorizedEvent(
-                orderId, UUID.randomUUID(), "M-10013", new BigDecimal("100.13"), "tok_123", Instant.now()
+                eventId, orderId, UUID.randomUUID(), "M-10013", new BigDecimal("100.13"), "RUB", "tok_123", Instant.now(FIXED_CLOCK)
         );
 
         when(processedEventRepository.claimEvent(any(UUID.class), any(Instant.class))).thenReturn(1);
@@ -148,7 +152,8 @@ class DoubleEntryLedgerServiceTest {
         UUID eventId = UUID.randomUUID();
         UUID orderId = UUID.randomUUID();
         PaymentSettledEvent event = new PaymentSettledEvent(
-                UUID.randomUUID(), orderId, null, new BigDecimal("25.00"), "tx_abc", Instant.now()
+                eventId, UUID.randomUUID(), orderId, UUID.randomUUID(), null, 1,
+                new BigDecimal("25.00"), "RUB", "tx_abc", Instant.now(FIXED_CLOCK)
         );
 
         when(processedEventRepository.claimEvent(any(UUID.class), any(Instant.class)))
@@ -172,7 +177,7 @@ class DoubleEntryLedgerServiceTest {
         UUID entryId = UUID.randomUUID();
         UUID orderId = UUID.randomUUID();
         JournalEntryEntity original = new JournalEntryEntity(
-                entryId, orderId, "PAYMENT_SETTLED", EntryStatus.POSTED, Instant.now()
+                entryId, orderId, "PAYMENT_SETTLED", EntryStatus.POSTED, Instant.now(FIXED_CLOCK)
         );
         original.addLine(new LedgerLineEntity(UUID.randomUUID(), acquiringClearing, LineDirection.DEBIT, new BigDecimal("25.00")));
         original.addLine(new LedgerLineEntity(UUID.randomUUID(), receivables, LineDirection.CREDIT, new BigDecimal("25.00")));

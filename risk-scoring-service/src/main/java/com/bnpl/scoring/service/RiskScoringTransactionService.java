@@ -8,6 +8,7 @@ import com.bnpl.scoring.repository.ScoringDecisionRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
@@ -17,11 +18,14 @@ public class RiskScoringTransactionService {
 
     private final ScoringDecisionRepository decisionRepository;
     private final CardStopListRepository stopListRepository;
+    private final Clock clock;
 
     public RiskScoringTransactionService(ScoringDecisionRepository decisionRepository,
-                                         CardStopListRepository stopListRepository) {
+                                         CardStopListRepository stopListRepository,
+                                         Clock clock) {
         this.decisionRepository = decisionRepository;
         this.stopListRepository = stopListRepository;
+        this.clock = clock;
     }
 
     @Transactional(readOnly = true)
@@ -38,7 +42,7 @@ public class RiskScoringTransactionService {
     public CardStopListEntity addToStopList(StopListRequest request) {
         return stopListRepository.findById(request.cardBlindHash())
                 .orElseGet(() -> stopListRepository.save(
-                        new CardStopListEntity(request.cardBlindHash(), request.reason(), Instant.now())));
+                        new CardStopListEntity(request.cardBlindHash(), request.reason(), Instant.now(clock))));
     }
 
     @Transactional

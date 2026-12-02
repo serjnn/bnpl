@@ -11,11 +11,13 @@ import com.bnpl.common.enums.OrderStatus;
 import com.bnpl.common.enums.OutboxStatus;
 import com.bnpl.common.enums.PaymentStatus;
 import com.bnpl.common.events.OrderAuthorizedEvent;
+import com.bnpl.common.money.InstallmentPlanCalculator;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -25,13 +27,16 @@ public class CheckoutTransactionService {
     private final BnplOrderRepository orderRepository;
     private final OutboxMessageRepository outboxMessageRepository;
     private final ObjectMapper objectMapper;
+    private final Clock clock;
 
     public CheckoutTransactionService(BnplOrderRepository orderRepository,
-                                    OutboxMessageRepository outboxMessageRepository,
-                                    ObjectMapper objectMapper) {
+                                      OutboxMessageRepository outboxMessageRepository,
+                                      ObjectMapper objectMapper,
+                                      Clock clock) {
         this.orderRepository = orderRepository;
         this.outboxMessageRepository = outboxMessageRepository;
         this.objectMapper = objectMapper;
+        this.clock = clock;
     }
 
     /**
@@ -45,7 +50,7 @@ public class CheckoutTransactionService {
                 request.userId(),
                 request.totalAmount(),
                 OrderStatus.PAYMENT_PROCESSING,
-                Instant.now()
+                Instant.now(clock)
         );
         return orderRepository.save(entity);
     }
@@ -58,17 +63,19 @@ public class CheckoutTransactionService {
         BnplOrderEntity order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new IllegalStateException("Order not found: " + orderId));
 
+        Instant now = Instant.now(clock);
         if (paymentResult != null && paymentResult.status() == PaymentStatus.SUCCEEDED) {
             order.markAuthorized();
 
-            // Transactional Outbox: ORDER_AUTHORIZED event
             OrderAuthorizedEvent event = new OrderAuthorizedEvent(
+                    UUID.randomUUID(),
                     order.getId(),
                     order.getUserId(),
                     order.getMerchantOrderId(),
                     order.getTotalAmount(),
+                    InstallmentPlanCalculator.DEFAULT_CURRENCY,
                     paymentResult.cardToken(),
-                    Instant.now()
+                    now
             );
 
             try {
@@ -80,7 +87,7 @@ public class CheckoutTransactionService {
                         KafkaTopics.ORDERS_EVENTS,
                         payload,
                         OutboxStatus.PENDING,
-                        Instant.now()
+                        now
                 );
                 outboxMessageRepository.save(outbox);
             } catch (JsonProcessingException e) {

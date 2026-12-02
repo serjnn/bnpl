@@ -9,8 +9,13 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.Id;
 import jakarta.persistence.OneToMany;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PostPersist;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import jakarta.persistence.Version;
+import org.springframework.data.domain.Persistable;
+
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -20,7 +25,7 @@ import java.util.UUID;
 
 @Entity
 @Table(name = "payment_schedules", schema = "schedule_schema")
-public class PaymentScheduleEntity {
+public class PaymentScheduleEntity implements Persistable<UUID> {
 
     @Id
     @Column(name = "id", nullable = false, updatable = false)
@@ -55,7 +60,11 @@ public class PaymentScheduleEntity {
     @OneToMany(mappedBy = "schedule", cascade = CascadeType.ALL, fetch = FetchType.LAZY, orphanRemoval = true)
     private List<InstallmentEntity> installments = new ArrayList<>();
 
+    @Transient
+    private boolean newEntity = true;
+
     protected PaymentScheduleEntity() {
+        this.newEntity = false;
     }
 
     public PaymentScheduleEntity(UUID id,
@@ -77,6 +86,22 @@ public class PaymentScheduleEntity {
         this.version = 0L;
     }
 
+    @PostPersist
+    @PostLoad
+    void markNotNew() {
+        this.newEntity = false;
+    }
+
+    @Override
+    public UUID getId() {
+        return id;
+    }
+
+    @Override
+    public boolean isNew() {
+        return newEntity;
+    }
+
     public void addInstallment(InstallmentEntity installment) {
         installments.add(installment);
         installment.setSchedule(this);
@@ -94,10 +119,6 @@ public class PaymentScheduleEntity {
         if (this.status != ScheduleStatus.COMPLETED) {
             this.status = ScheduleStatus.OVERDUE;
         }
-    }
-
-    public UUID getId() {
-        return id;
     }
 
     public UUID getOrderId() {

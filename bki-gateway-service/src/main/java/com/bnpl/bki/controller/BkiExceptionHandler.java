@@ -1,39 +1,40 @@
 package com.bnpl.bki.controller;
 
+import com.bnpl.common.web.BnplProblemDetailSupport;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
-import org.springframework.validation.FieldError;
+import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
-import java.time.Instant;
-import java.util.HashMap;
-import java.util.Map;
+import java.time.Clock;
 
 @RestControllerAdvice
 public class BkiExceptionHandler {
 
-    public record ErrorResponse(String error, String message, Instant timestamp) {}
+    private static final Logger log = LoggerFactory.getLogger(BkiExceptionHandler.class);
+
+    private final Clock clock;
+
+    public BkiExceptionHandler(Clock clock) {
+        this.clock = clock;
+    }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
-    public ResponseEntity<Map<String, String>> handleValidationExceptions(MethodArgumentNotValidException ex) {
-        Map<String, String> errors = new HashMap<>();
-        for (FieldError error : ex.getBindingResult().getFieldErrors()) {
-            errors.put(error.getField(), error.getDefaultMessage());
-        }
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errors);
+    public ProblemDetail handleValidationExceptions(MethodArgumentNotValidException ex) {
+        return BnplProblemDetailSupport.validationError(ex, clock);
     }
 
     @ExceptionHandler(IllegalArgumentException.class)
-    public ResponseEntity<ErrorResponse> handleBadRequest(IllegalArgumentException ex) {
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                .body(new ErrorResponse("BAD_REQUEST", ex.getMessage(), Instant.now()));
+    public ProblemDetail handleBadRequest(IllegalArgumentException ex) {
+        return BnplProblemDetailSupport.create(
+                HttpStatus.BAD_REQUEST, "BAD_REQUEST", ex.getMessage(), "Bad Request", clock);
     }
 
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<ErrorResponse> handleGeneralError(Exception ex) {
-        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(new ErrorResponse("INTERNAL_SERVER_ERROR", ex.getMessage(), Instant.now()));
+    public ProblemDetail handleGeneralError(Exception ex) {
+        return BnplProblemDetailSupport.internalServerError(ex, log, clock);
     }
 }

@@ -1,8 +1,8 @@
 package com.bnpl.scoring.config;
 
+import com.bnpl.common.web.BnplRestClientFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
 import java.time.Duration;
@@ -10,14 +10,19 @@ import java.time.Duration;
 @Configuration
 public class RestClientConfig {
 
-    @Bean
-    public RestClient restClient(ScoringProperties properties) {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofMillis(2000));
-        factory.setReadTimeout(Duration.ofMillis(properties.timeoutMs()));
+    @Bean("bkiRestClient")
+    public RestClient bkiRestClient(ScoringProperties properties) {
+        return BnplRestClientFactory.create(
+                Duration.ofMillis(500),
+                Duration.ofMillis(properties.bkiTimeoutMs())
+        );
+    }
 
-        return RestClient.builder()
-                .requestFactory(factory)
-                .build();
+    @Bean("customerProfileRestClient")
+    public RestClient customerProfileRestClient(ScoringProperties properties) {
+        return BnplRestClientFactory.create(
+                Duration.ofMillis(400),
+                Duration.ofMillis(properties.customerProfileTimeoutMs())
+        );
     }
 }

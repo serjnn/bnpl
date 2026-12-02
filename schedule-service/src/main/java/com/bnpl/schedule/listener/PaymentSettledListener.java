@@ -17,6 +17,7 @@ import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -29,13 +30,16 @@ public class PaymentSettledListener {
     private final InstallmentSettlementService settlementService;
     private final KafkaTemplate<String, String> kafkaTemplate;
     private final ObjectMapper objectMapper;
+    private final Clock clock;
 
     public PaymentSettledListener(InstallmentSettlementService settlementService,
                                   KafkaTemplate<String, String> kafkaTemplate,
-                                  ObjectMapper objectMapper) {
+                                  ObjectMapper objectMapper,
+                                  Clock clock) {
         this.settlementService = settlementService;
         this.kafkaTemplate = kafkaTemplate;
         this.objectMapper = objectMapper;
+        this.clock = clock;
     }
 
     @KafkaListener(topics = KafkaTopics.PAYMENTS_RESULTS, groupId = "schedule-service-payments-group")
@@ -59,7 +63,6 @@ public class PaymentSettledListener {
         }
     }
 
-    // Network I/O strictly outside @Transactional
     private void publishSettlementContractEvents(PaymentSettledEvent settledEvent,
                                                  InstallmentSettlementService.SettlementOutcome outcome) {
         UUID paidEventId = UUID.nameUUIDFromBytes(
@@ -85,7 +88,7 @@ public class PaymentSettledListener {
                     outcome.orderId(),
                     outcome.userId(),
                     outcome.totalAmount(),
-                    Instant.now()
+                    Instant.now(clock)
             );
             sendContractEvent(outcome.orderId(), closedEvent);
         }

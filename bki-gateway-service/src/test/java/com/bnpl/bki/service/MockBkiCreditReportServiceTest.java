@@ -4,13 +4,17 @@ import com.bnpl.bki.dto.CreditReportRequest;
 import com.bnpl.bki.dto.CreditReportResponse;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class MockBkiCreditReportServiceTest {
 
-    private final MockBkiCreditReportService service = new MockBkiCreditReportService();
+    private final MockBkiCreditReportService service = new MockBkiCreditReportService(
+            Clock.fixed(Instant.parse("2026-12-01T10:00:00Z"), ZoneOffset.UTC));
 
     @Test
     void shouldReturnDeterministicObligationsByPassportSuffix() {

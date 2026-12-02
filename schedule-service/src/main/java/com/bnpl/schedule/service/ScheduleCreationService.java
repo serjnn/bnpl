@@ -3,6 +3,7 @@ package com.bnpl.schedule.service;
 import com.bnpl.common.enums.InstallmentStatus;
 import com.bnpl.common.enums.ScheduleStatus;
 import com.bnpl.common.events.OrderAuthorizedEvent;
+import com.bnpl.common.money.InstallmentPlanCalculator;
 import com.bnpl.schedule.domain.InstallmentEntity;
 import com.bnpl.schedule.domain.PaymentScheduleEntity;
 import com.bnpl.schedule.repository.PaymentScheduleRepository;
@@ -11,8 +12,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.math.BigDecimal;
-import java.math.RoundingMode;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Optional;
@@ -24,9 +24,11 @@ public class ScheduleCreationService {
     private static final Logger log = LoggerFactory.getLogger(ScheduleCreationService.class);
 
     private final PaymentScheduleRepository scheduleRepository;
+    private final Clock clock;
 
-    public ScheduleCreationService(PaymentScheduleRepository scheduleRepository) {
+    public ScheduleCreationService(PaymentScheduleRepository scheduleRepository, Clock clock) {
         this.scheduleRepository = scheduleRepository;
+        this.clock = clock;
     }
 
     /**
@@ -41,44 +43,33 @@ public class ScheduleCreationService {
             return existing.get();
         }
 
-        BigDecimal total = event.totalAmount();
-        BigDecimal standardShare = total.divide(new BigDecimal("4"), 2, RoundingMode.HALF_UP);
-
-        BigDecimal share1 = standardShare;
-        BigDecimal share2 = standardShare;
-        BigDecimal share3 = standardShare;
-        // Invariant: Penny-balancing on the 4th share
-        BigDecimal share4 = total.subtract(share1.add(share2).add(share3));
-
-        BigDecimal remainingDebt = total.subtract(share1);
-        LocalDate today = LocalDate.now();
+        InstallmentPlanCalculator.InstallmentPlan plan =
+                InstallmentPlanCalculator.calculate(event.totalAmount());
+        LocalDate today = LocalDate.now(clock);
+        Instant now = Instant.now(clock);
 
         PaymentScheduleEntity schedule = new PaymentScheduleEntity(
                 UUID.randomUUID(),
                 event.orderId(),
                 event.userId(),
-                total,
-                remainingDebt,
+                plan.totalAmount(),
+                plan.remainingDebtAfterFirstShare(),
                 event.cardToken(),
                 ScheduleStatus.ACTIVE,
-                Instant.now()
+                now
         );
 
-        // Installment 1: charged synchronously during checkout
         InstallmentEntity inst1 = new InstallmentEntity(
-                UUID.randomUUID(), 1, share1, today, InstallmentStatus.PAID
+                UUID.randomUUID(), 1, plan.share1(), today, InstallmentStatus.PAID
         );
-        // Installment 2: due in 14 days
         InstallmentEntity inst2 = new InstallmentEntity(
-                UUID.randomUUID(), 2, share2, today.plusDays(14), InstallmentStatus.PENDING
+                UUID.randomUUID(), 2, plan.share2(), today.plusDays(14), InstallmentStatus.PENDING
         );
-        // Installment 3: due in 28 days
         InstallmentEntity inst3 = new InstallmentEntity(
-                UUID.randomUUID(), 3, share3, today.plusDays(28), InstallmentStatus.PENDING
+                UUID.randomUUID(), 3, plan.share3(), today.plusDays(28), InstallmentStatus.PENDING
         );
-        // Installment 4: due in 42 days (penny-balanced)
         InstallmentEntity inst4 = new InstallmentEntity(
-                UUID.randomUUID(), 4, share4, today.plusDays(42), InstallmentStatus.PENDING
+                UUID.randomUUID(), 4, plan.share4(), today.plusDays(42), InstallmentStatus.PENDING
         );
 
         schedule.addInstallment(inst1);
@@ -88,7 +79,7 @@ public class ScheduleCreationService {
 
         PaymentScheduleEntity saved = scheduleRepository.save(schedule);
         log.info("Created 4-share schedule {} for order {}: [{}, {}, {}, {}]",
-                saved.getId(), event.orderId(), share1, share2, share3, share4);
+                saved.getId(), event.orderId(), plan.share1(), plan.share2(), plan.share3(), plan.share4());
 
         return saved;
     }

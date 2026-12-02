@@ -20,5 +20,6 @@ public record ScoringProperties(
         @Positive int maxVelocityAttempts,
         @NotBlank String bkiGatewayUrl,
         @NotBlank String customerProfileUrl,
-        @Positive int timeoutMs
+        @Positive int bkiTimeoutMs,
+        @Positive int customerProfileTimeoutMs
 ) {}

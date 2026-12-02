@@ -2,6 +2,7 @@ package com.bnpl.bki.client;
 
 import com.bnpl.bki.config.BkiProperties;
 import com.bnpl.bki.dto.CustomerPiiResponse;
+import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -17,8 +18,8 @@ public class CustomerProfileClient {
     private final RestClient restClient;
     private final BkiProperties properties;
 
-    public CustomerProfileClient(RestClient restClient, BkiProperties properties) {
-        this.restClient = restClient;
+    public CustomerProfileClient(RestClient customerProfileRestClient, BkiProperties properties) {
+        this.restClient = customerProfileRestClient;
         this.properties = properties;
     }
 
@@ -26,6 +27,7 @@ public class CustomerProfileClient {
      * Fetches decrypted PII from the isolated PII Vault with mandatory audit headers.
      * Must only be called outside any database transaction.
      */
+    @CircuitBreaker(name = "customerProfileService")
     public CustomerPiiResponse fetchCustomerPii(UUID userId) {
         String uri = properties.customerProfileUrl() + "/internal/v1/profiles/" + userId + "/pii";
         log.info("Fetching customer PII from PII Vault for userId={} for 218-FZ BKI export", userId);

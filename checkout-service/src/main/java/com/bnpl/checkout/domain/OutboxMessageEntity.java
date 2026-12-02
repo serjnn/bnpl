@@ -6,14 +6,19 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PostPersist;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
+import org.springframework.data.domain.Persistable;
+
 import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
 
 @Entity
 @Table(name = "outbox_messages", schema = "checkout_schema")
-public class OutboxMessageEntity {
+public class OutboxMessageEntity implements Persistable<UUID> {
 
     @Id
     @Column(name = "id", nullable = false, updatable = false)
@@ -38,7 +43,11 @@ public class OutboxMessageEntity {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    @Transient
+    private boolean newEntity = true;
+
     protected OutboxMessageEntity() {
+        this.newEntity = false;
     }
 
     public OutboxMessageEntity(UUID id,
@@ -57,16 +66,28 @@ public class OutboxMessageEntity {
         this.createdAt = Objects.requireNonNull(createdAt, "createdAt must not be null");
     }
 
+    @PostPersist
+    @PostLoad
+    void markNotNew() {
+        this.newEntity = false;
+    }
+
+    @Override
+    public UUID getId() {
+        return id;
+    }
+
+    @Override
+    public boolean isNew() {
+        return newEntity;
+    }
+
     public void markSent() {
         this.status = OutboxStatus.SENT;
     }
 
     public void markFailed() {
         this.status = OutboxStatus.FAILED;
-    }
-
-    public UUID getId() {
-        return id;
     }
 
     public String getAggregateType() {

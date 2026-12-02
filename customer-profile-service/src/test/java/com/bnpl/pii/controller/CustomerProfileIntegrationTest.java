@@ -42,13 +42,15 @@ class CustomerProfileIntegrationTest {
     @DynamicPropertySource
     static void configureProperties(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", () -> postgres.getJdbcUrl() + "&currentSchema=pii_schema");
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
+        registry.add("spring.datasource.username", () -> "pii_app");
+        registry.add("spring.datasource.password", () -> "PiiAppPass2026!");
         registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
         registry.add("spring.jpa.properties.hibernate.default_schema", () -> "pii_schema");
         registry.add("spring.liquibase.enabled", () -> "true");
         registry.add("spring.liquibase.default-schema", () -> "pii_schema");
         registry.add("spring.liquibase.liquibase-schema", () -> "pii_schema");
+        registry.add("spring.liquibase.user", () -> "pii_migrator");
+        registry.add("spring.liquibase.password", () -> "PiiMigratorPass2026!");
     }
 
     @Autowired

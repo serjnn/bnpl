@@ -8,8 +8,11 @@ import java.util.UUID;
 public record ChargeResponse(
         UUID paymentIntentId,
         UUID orderId,
+        UUID userId,
         UUID installmentId,
+        Integer installmentNumber,
         BigDecimal amount,
+        String currency,
         PaymentStatus status,
         String externalTxId,
         String cardMask,

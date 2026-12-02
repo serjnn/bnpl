@@ -7,6 +7,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -14,6 +15,12 @@ import java.util.UUID;
 public class MockBkiCreditReportService {
 
     private static final Logger log = LoggerFactory.getLogger(MockBkiCreditReportService.class);
+
+    private final Clock clock;
+
+    public MockBkiCreditReportService(Clock clock) {
+        this.clock = clock;
+    }
 
     /**
      * Generates deterministic mock 218-FZ credit bureau reports based on passport suffix
@@ -68,7 +75,7 @@ public class MockBkiCreditReportService {
                 creditScore,
                 activeLoansCount,
                 overdueCount,
-                Instant.now()
+                Instant.now(clock)
         );
     }
 }

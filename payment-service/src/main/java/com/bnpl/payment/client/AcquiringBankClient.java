@@ -3,6 +3,10 @@ package com.bnpl.payment.client;
 import com.bnpl.payment.config.AcquiringProperties;
 import com.bnpl.payment.dto.MockBankChargeRequest;
 import com.bnpl.payment.dto.MockBankChargeResponse;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
+import io.github.resilience4j.ratelimiter.RequestNotPermitted;
+import io.github.resilience4j.ratelimiter.annotation.RateLimiter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
@@ -18,26 +22,42 @@ public class AcquiringBankClient {
     private final RestClient restClient;
     private final AcquiringProperties acquiringProperties;
 
-    public AcquiringBankClient(RestClient restClient, AcquiringProperties acquiringProperties) {
-        this.restClient = restClient;
+    public AcquiringBankClient(RestClient acquiringRestClient, AcquiringProperties acquiringProperties) {
+        this.restClient = acquiringRestClient;
         this.acquiringProperties = acquiringProperties;
     }
 
+    @CircuitBreaker(name = "acquiringBank", fallbackMethod = "chargeFallback")
+    @RateLimiter(name = "acquiringBank", fallbackMethod = "chargeFallback")
     public MockBankChargeResponse charge(MockBankChargeRequest request) {
         log.info("Sending charge request to acquiring gateway: {}", acquiringProperties.gatewayUrl());
-        try {
-            return restClient.post()
-                    .uri(acquiringProperties.gatewayUrl())
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(request)
-                    .retrieve()
-                    .body(MockBankChargeResponse.class);
-        } catch (ResourceAccessException e) {
-            log.error("Network or timeout error calling acquiring bank: {}", e.getMessage());
-            return new MockBankChargeResponse(false, null, "GATEWAY_TIMEOUT");
-        } catch (Exception e) {
-            log.error("Unexpected error calling acquiring bank: {}", e.getMessage());
-            return new MockBankChargeResponse(false, null, "GATEWAY_ERROR: " + e.getMessage());
+        MockBankChargeResponse response = restClient.post()
+                .uri(acquiringProperties.gatewayUrl())
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(request)
+                .retrieve()
+                .body(MockBankChargeResponse.class);
+        if (response == null) {
+            throw new IllegalStateException("Empty response from acquiring gateway");
         }
+        return response;
+    }
+
+    @SuppressWarnings("unused")
+    private MockBankChargeResponse chargeFallback(MockBankChargeRequest request, Throwable ex) {
+        if (ex instanceof CallNotPermittedException) {
+            log.warn("Acquiring bank circuit breaker OPEN for ref {}", request.referenceId());
+            return new MockBankChargeResponse(false, null, "GATEWAY_CIRCUIT_OPEN");
+        }
+        if (ex instanceof RequestNotPermitted) {
+            log.warn("Acquiring bank rate limiter exceeded for ref {}", request.referenceId());
+            return new MockBankChargeResponse(false, null, "GATEWAY_RATE_LIMITED");
+        }
+        if (ex instanceof ResourceAccessException) {
+            log.error("Network or timeout error calling acquiring bank: {}", ex.getMessage());
+            return new MockBankChargeResponse(false, null, "GATEWAY_TIMEOUT");
+        }
+        log.error("Unexpected error calling acquiring bank: {}", ex.getMessage());
+        return new MockBankChargeResponse(false, null, "GATEWAY_ERROR");
     }
 }

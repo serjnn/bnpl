@@ -49,14 +49,12 @@ public class PaymentService {
     public ChargeResponse processCharge(ChargeRequest request) {
         String idempotencyKey = request.idempotencyKey();
 
-        // 1. Check Redis cache first
         Optional<ChargeResponse> cachedResponse = idempotencyService.getCachedResponse(idempotencyKey);
         if (cachedResponse.isPresent()) {
             log.info("Returning cached response for idempotency key: {}", idempotencyKey);
             return cachedResponse.get();
         }
 
-        // 2. Check DB for previously completed payment intent
         Optional<PaymentIntentEntity> existingIntent = paymentIntentRepository.findByIdempotencyKey(idempotencyKey);
         if (existingIntent.isPresent()) {
             PaymentIntentEntity intent = existingIntent.get();
@@ -65,14 +63,12 @@ public class PaymentService {
             return response;
         }
 
-        // 3. Acquire Redis lock
         boolean lockAcquired = idempotencyService.acquireLock(idempotencyKey);
         if (!lockAcquired) {
             throw new IllegalStateException("Payment already in progress for idempotency key: " + idempotencyKey);
         }
 
         try {
-            // PCI DSS SAQ-A compliance: derive mask, token, and blind hash; never store raw PAN
             String cardMask;
             String cardToken;
             String cardBlindHash;
@@ -91,14 +87,11 @@ public class PaymentService {
 
             UUID intentId = UUID.randomUUID();
 
-            // STEP 1 (Short Transaction via dedicated service): Persist intent
             transactionService.createInitialPaymentIntent(intentId, request, cardMask, cardToken, cardBlindHash);
 
-            // STEP 2 (STRICTLY OUTSIDE TRANSACTION): Call Acquiring Bank over HTTP (zero DB connection held)
             MockBankChargeRequest bankRequest = new MockBankChargeRequest(cardMask, request.amount(), intentId.toString());
             MockBankChargeResponse bankResponse = acquiringBankClient.charge(bankRequest);
 
-            // STEP 3 (Short Transaction via dedicated service): Finalize intent & write outbox event atomically
             PaymentIntentEntity finalizedEntity = transactionService.finalizePaymentIntent(intentId, bankResponse);
 
             ChargeResponse chargeResponse = toChargeResponse(finalizedEntity);
@@ -119,8 +112,11 @@ public class PaymentService {
         return new ChargeResponse(
                 entity.getId(),
                 entity.getOrderId(),
+                entity.getUserId(),
                 entity.getInstallmentId(),
+                entity.getInstallmentNumber(),
                 entity.getAmount(),
+                entity.getCurrency(),
                 entity.getStatus(),
                 entity.getExternalTxId(),
                 entity.getCardMask(),

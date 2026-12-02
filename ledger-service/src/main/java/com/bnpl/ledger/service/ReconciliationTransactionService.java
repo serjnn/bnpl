@@ -16,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -29,13 +30,16 @@ public class ReconciliationTransactionService {
     private final LedgerLineRepository ledgerLineRepository;
     private final JournalEntryRepository journalEntryRepository;
     private final ReconciliationQuarantineRepository quarantineRepository;
+    private final Clock clock;
 
     public ReconciliationTransactionService(LedgerLineRepository ledgerLineRepository,
                                             JournalEntryRepository journalEntryRepository,
-                                            ReconciliationQuarantineRepository quarantineRepository) {
+                                            ReconciliationQuarantineRepository quarantineRepository,
+                                            Clock clock) {
         this.ledgerLineRepository = ledgerLineRepository;
         this.journalEntryRepository = journalEntryRepository;
         this.quarantineRepository = quarantineRepository;
+        this.clock = clock;
     }
 
     /**
@@ -77,7 +81,7 @@ public class ReconciliationTransactionService {
                 actual.setScale(2, RoundingMode.HALF_UP),
                 reason,
                 QuarantineStatus.OPEN,
-                Instant.now()
+                Instant.now(clock)
         );
         quarantineRepository.save(quarantine);
         log.warn("Quarantined order {} due to reconciliation mismatch (expected={}, actual={}, reason={})",

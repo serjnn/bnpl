@@ -7,5 +7,6 @@ public record CheckoutProperties(
         String paymentServiceUrl,
         String riskScoringServiceUrl,
         String blindIndexPepper,
-        int timeoutMs
+        int paymentTimeoutMs,
+        int scoringTimeoutMs
 ) {}

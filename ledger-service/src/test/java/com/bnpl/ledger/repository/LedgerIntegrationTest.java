@@ -3,6 +3,7 @@ package com.bnpl.ledger.repository;
 import com.bnpl.common.events.OrderAuthorizedEvent;
 import com.bnpl.common.events.PaymentSettledEvent;
 import com.bnpl.ledger.config.LedgerProperties;
+import com.bnpl.ledger.config.LedgerWebConfig;
 import com.bnpl.ledger.domain.EntryStatus;
 import com.bnpl.ledger.domain.ImmutableLedgerException;
 import com.bnpl.ledger.domain.JournalEntryEntity;
@@ -39,7 +40,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Testcontainers
-@Import({DoubleEntryLedgerService.class, ReconciliationTransactionService.class})
+@Import({DoubleEntryLedgerService.class, ReconciliationTransactionService.class, LedgerWebConfig.class})
 @EnableConfigurationProperties(LedgerProperties.class)
 class LedgerIntegrationTest {
 
@@ -53,8 +54,8 @@ class LedgerIntegrationTest {
     @DynamicPropertySource
     static void configureProperties(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", () -> postgres.getJdbcUrl() + "&currentSchema=ledger_schema");
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
+        registry.add("spring.datasource.username", () -> "ledger_app");
+        registry.add("spring.datasource.password", () -> "LedgerAppPass2026!");
         registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
         registry.add("spring.jpa.properties.hibernate.default_schema", () -> "ledger_schema");
         registry.add("spring.jpa.properties.hibernate.generate_statistics", () -> "true");
@@ -62,6 +63,8 @@ class LedgerIntegrationTest {
         registry.add("spring.liquibase.change-log", () -> "classpath:db/changelog/db.changelog-master.yaml");
         registry.add("spring.liquibase.default-schema", () -> "ledger_schema");
         registry.add("spring.liquibase.liquibase-schema", () -> "ledger_schema");
+        registry.add("spring.liquibase.user", () -> "ledger_migrator");
+        registry.add("spring.liquibase.password", () -> "LedgerMigratorPass2026!");
         registry.add("bnpl.ledger.mdr-rate", () -> "0.04");
         registry.add("bnpl.ledger.payment-service-url", () -> "http://localhost:8082");
         registry.add("bnpl.ledger.reconciliation-cron", () -> "0 30 2 * * ?");
@@ -91,10 +94,11 @@ class LedgerIntegrationTest {
         UUID settleEventId = UUID.randomUUID();
 
         OrderAuthorizedEvent authEvent = new OrderAuthorizedEvent(
-                orderId, UUID.randomUUID(), "ORDER-TC-01", new BigDecimal("100.00"), "tok_abc", Instant.now()
+                authEventId, orderId, UUID.randomUUID(), "ORDER-TC-01", new BigDecimal("100.00"), "RUB", "tok_abc", Instant.now()
         );
         PaymentSettledEvent settledEvent = new PaymentSettledEvent(
-                UUID.randomUUID(), orderId, null, new BigDecimal("25.00"), "tx_bank_1", Instant.now()
+                settleEventId, UUID.randomUUID(), orderId, UUID.randomUUID(), null, 1,
+                new BigDecimal("25.00"), "RUB", "tx_bank_1", Instant.now()
         );
 
         ledgerService.recordOrderAuthorized(authEventId, authEvent);
@@ -148,7 +152,7 @@ class LedgerIntegrationTest {
     void shouldRejectAppendOnlyMutationViaPreUpdateAndReverseViaNewEntry() {
         UUID orderId = UUID.randomUUID();
         OrderAuthorizedEvent authEvent = new OrderAuthorizedEvent(
-                orderId, UUID.randomUUID(), "ORDER-TC-02", new BigDecimal("50.00"), "tok_xyz", Instant.now()
+                UUID.randomUUID(), orderId, UUID.randomUUID(), "ORDER-TC-02", new BigDecimal("50.00"), "RUB", "tok_xyz", Instant.now()
         );
 
         JournalEntryEntity posted = ledgerService.recordOrderAuthorized(UUID.randomUUID(), authEvent);

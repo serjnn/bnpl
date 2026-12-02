@@ -2,6 +2,8 @@ package com.bnpl.payment.service;
 
 import com.bnpl.common.crypto.HmacUtils;
 import com.bnpl.common.enums.PaymentStatus;
+import com.bnpl.common.security.BnplSecurityRoles;
+import com.bnpl.common.security.BnplServiceTokenCodec;
 import com.bnpl.payment.config.PaymentProperties;
 import com.bnpl.payment.domain.PaymentIntentEntity;
 import com.bnpl.payment.dto.ChargeRequest;
@@ -16,6 +18,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -44,8 +47,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest
 @AutoConfigureMockMvc
+@AutoConfigureObservability
 @Testcontainers
 class PaymentHardeningIntegrationTest {
+
+    private static final String AUTH_SECRET = "bnpl_internal_auth_secret_dev_2026_9f8e7d6c5b4a3f2e1d0c";
 
     private static HttpServer slowBankServer;
     private static int slowBankPort;
@@ -135,6 +141,13 @@ class PaymentHardeningIntegrationTest {
 
     @Test
     void shouldTimeoutIntoUnknownThenTransitionViaWebhookAndPreventConflictOverwrite() throws Exception {
+        String checkoutBearer = BnplSecurityRoles.BEARER_PREFIX + BnplServiceTokenCodec.issueToken(
+                "checkout-service", java.util.List.of(BnplSecurityRoles.ROLE_INTERNAL_SERVICE),
+                AUTH_SECRET, java.time.Clock.systemUTC());
+
+        mockMvc.perform(get("/actuator/prometheus")).andExpect(status().isOk());
+        mockMvc.perform(get("/internal/v1/payments/settled-orders")).andExpect(status().isUnauthorized());
+
         // Point acquiring gateway to this random server port
         UUID userId = UUID.randomUUID();
         UUID orderId = UUID.randomUUID();
@@ -150,12 +163,20 @@ class PaymentHardeningIntegrationTest {
         TokenizeCardResponse tokenized = objectMapper.readValue(tokJson, TokenizeCardResponse.class);
         assertThat(tokenized.cardMask()).isEqualTo("411122******9999");
 
-        // 2. Call real /v1/payments/charge with tokenized 9999 card -> 900ms > 400ms client timeout -> UNKNOWN (202)
-        String chargeJson = mockMvc.perform(post("/v1/payments/charge")
+        // 2. Charge without service JWT is rejected with 401
+        ChargeRequest chargePayload = new ChargeRequest(
+                orderId, userId, null, 1, new BigDecimal("25.00"), "RUB",
+                null, tokenized.cardToken(), idempotencyKey);
+        mockMvc.perform(post("/v1/payments/charge")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(new ChargeRequest(
-                                orderId, userId, null, 1, new BigDecimal("25.00"), "RUB",
-                                null, tokenized.cardToken(), idempotencyKey))))
+                        .content(objectMapper.writeValueAsString(chargePayload)))
+                .andExpect(status().isUnauthorized());
+
+        // Call real /v1/payments/charge with tokenized 9999 card -> 900ms > 400ms client timeout -> UNKNOWN (202)
+        String chargeJson = mockMvc.perform(post("/v1/payments/charge")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, checkoutBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(chargePayload)))
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.status").value("UNKNOWN"))
                 .andExpect(jsonPath("$.failureCode").value("GATEWAY_TIMEOUT"))
@@ -202,7 +223,8 @@ class PaymentHardeningIntegrationTest {
         assertThat(reloaded.getExternalTxId()).isEqualTo("tx_webhook_ok_1");
 
         // 5. Inquiry by idempotency key returns SUCCEEDED
-        mockMvc.perform(get("/v1/payments/by-idempotency-key/{key}", idempotencyKey))
+        mockMvc.perform(get("/v1/payments/by-idempotency-key/{key}", idempotencyKey)
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, checkoutBearer))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("SUCCEEDED"));
 
@@ -217,6 +239,9 @@ class PaymentHardeningIntegrationTest {
 
     @Test
     void shouldRejectIdempotencyParameterMismatchWith422() throws Exception {
+        String checkoutBearer = BnplSecurityRoles.BEARER_PREFIX + BnplServiceTokenCodec.issueToken(
+                "checkout-service", java.util.List.of(BnplSecurityRoles.ROLE_INTERNAL_SERVICE),
+                AUTH_SECRET, java.time.Clock.systemUTC());
         UUID userId = UUID.randomUUID();
         UUID orderId = UUID.randomUUID();
         String key = "mismatch-" + UUID.randomUUID();
@@ -235,6 +260,7 @@ class PaymentHardeningIntegrationTest {
         ChargeRequest reqDifferentAmount = new ChargeRequest(
                 orderId, userId, null, 1, new BigDecimal("50.00"), "RUB", "4111222233334444", null, key);
         mockMvc.perform(post("/v1/payments/charge")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, checkoutBearer)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(reqDifferentAmount)))
                 .andExpect(status().isUnprocessableEntity())

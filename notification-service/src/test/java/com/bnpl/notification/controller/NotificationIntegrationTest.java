@@ -6,10 +6,13 @@ import com.bnpl.common.events.InstallmentOverdueEvent;
 import com.bnpl.common.events.OrderAuthorizedEvent;
 import com.bnpl.common.events.PaymentSettledEvent;
 import com.bnpl.common.kafka.BnplKafkaEventSupport;
+import com.bnpl.common.security.BnplSecurityRoles;
+import com.bnpl.common.security.BnplServiceTokenCodec;
 import com.bnpl.notification.domain.NotificationChannel;
 import com.bnpl.notification.domain.NotificationEntity;
 import com.bnpl.notification.domain.NotificationStatus;
 import com.bnpl.notification.dto.NotificationResponse;
+import com.bnpl.notification.dto.SendNotificationRequest;
 import com.bnpl.notification.listener.NotificationEventListener;
 import com.bnpl.notification.repository.NotificationRepository;
 import com.bnpl.notification.service.MockNotificationGateway;
@@ -18,9 +21,11 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.http.MediaType;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -41,11 +46,13 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest
 @AutoConfigureMockMvc
+@AutoConfigureObservability
 @Testcontainers
 class NotificationIntegrationTest {
 
@@ -180,5 +187,25 @@ class NotificationIntegrationTest {
         NotificationEntity afterRecovery = notificationRepository.findById(crashPending.getId()).orElseThrow();
         assertThat(afterRecovery.getStatus()).isEqualTo(NotificationStatus.SENT);
         assertThat(afterRecovery.getLastError()).isNull();
+
+        // Prometheus & POST /send service-auth enforcement
+        mockMvc.perform(get("/actuator/prometheus")).andExpect(status().isOk());
+
+        SendNotificationRequest sendReq = new SendNotificationRequest(
+                UUID.randomUUID(), userId, NotificationChannel.SMS, "DIRECT_ADMIN_ALERT");
+        mockMvc.perform(post("/v1/notifications/send")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(sendReq)))
+                .andExpect(status().isUnauthorized());
+
+        String serviceBearer = BnplSecurityRoles.BEARER_PREFIX + BnplServiceTokenCodec.issueToken(
+                "ops-notification-cli", List.of(BnplSecurityRoles.ROLE_ADMIN),
+                "bnpl_internal_auth_secret_dev_2026_9f8e7d6c5b4a3f2e1d0c", java.time.Clock.systemUTC());
+        mockMvc.perform(post("/v1/notifications/send")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, serviceBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(sendReq)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("SENT"));
     }
 }

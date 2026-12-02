@@ -4,6 +4,7 @@ import com.bnpl.common.kafka.BnplKafkaHeaders;
 import com.bnpl.common.web.CorrelationConstants;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -37,13 +38,15 @@ public class BnplOutboxDispatcher {
     private final String sourceService;
     private final int batchSize;
     private final int maxRetries;
+    private final MeterRegistry meterRegistry;
 
     public BnplOutboxDispatcher(OutboxStore outboxStore,
                                 KafkaOperations<String, String> kafkaOperations,
                                 ObjectMapper objectMapper,
                                 Clock clock,
                                 String sourceService) {
-        this(outboxStore, kafkaOperations, objectMapper, clock, sourceService, 50, OutboxBackoffPolicy.DEFAULT_MAX_RETRIES);
+        this(outboxStore, kafkaOperations, objectMapper, clock, sourceService,
+                50, OutboxBackoffPolicy.DEFAULT_MAX_RETRIES, null);
     }
 
     public BnplOutboxDispatcher(OutboxStore outboxStore,
@@ -53,6 +56,17 @@ public class BnplOutboxDispatcher {
                                 String sourceService,
                                 int batchSize,
                                 int maxRetries) {
+        this(outboxStore, kafkaOperations, objectMapper, clock, sourceService, batchSize, maxRetries, null);
+    }
+
+    public BnplOutboxDispatcher(OutboxStore outboxStore,
+                                KafkaOperations<String, String> kafkaOperations,
+                                ObjectMapper objectMapper,
+                                Clock clock,
+                                String sourceService,
+                                int batchSize,
+                                int maxRetries,
+                                MeterRegistry meterRegistry) {
         this.outboxStore = outboxStore;
         this.kafkaOperations = kafkaOperations;
         this.objectMapper = objectMapper;
@@ -60,6 +74,7 @@ public class BnplOutboxDispatcher {
         this.sourceService = sourceService;
         this.batchSize = batchSize;
         this.maxRetries = maxRetries;
+        this.meterRegistry = meterRegistry;
     }
 
     public int publishPendingMessages() {
@@ -90,6 +105,10 @@ public class BnplOutboxDispatcher {
 
                 kafkaOperations.send(record).get(5, TimeUnit.SECONDS);
                 outboxStore.markSent(message.id(), Instant.now(clock));
+                if (meterRegistry != null) {
+                    meterRegistry.counter("bnpl.outbox.dispatched", "service", sourceService, "topic", message.topic())
+                            .increment();
+                }
                 publishedCount++;
             } catch (Exception e) {
                 int nextRetryCount = message.retryCount() + 1;
@@ -105,6 +124,13 @@ public class BnplOutboxDispatcher {
                             message.id(), sourceService, nextRetryCount, maxRetries, nextAttemptAt, errMsg);
                 }
                 outboxStore.markRetryOrFailed(message.id(), nextRetryCount, nextAttemptAt, errMsg, terminal);
+                if (meterRegistry != null) {
+                    meterRegistry.counter("bnpl.outbox.failed",
+                                    "service", sourceService,
+                                    "topic", message.topic(),
+                                    "terminal", String.valueOf(terminal))
+                            .increment();
+                }
             }
         }
         return publishedCount;

@@ -12,8 +12,11 @@ import com.bnpl.ledger.repository.JournalEntryRepository;
 import com.bnpl.ledger.repository.LedgerLineRepository;
 import com.bnpl.ledger.repository.LedgerLineRepository.OrderClearingSumProjection;
 import com.bnpl.ledger.repository.ReconciliationQuarantineRepository;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -41,6 +44,7 @@ public class ReconciliationTransactionService {
     private final JournalEntryRepository journalEntryRepository;
     private final ReconciliationQuarantineRepository quarantineRepository;
     private final Clock clock;
+    private final MeterRegistry meterRegistry;
 
     public ReconciliationTransactionService(LedgerLineRepository ledgerLineRepository,
                                             JournalEntryRepository journalEntryRepository,
@@ -50,6 +54,20 @@ public class ReconciliationTransactionService {
         this.journalEntryRepository = journalEntryRepository;
         this.quarantineRepository = quarantineRepository;
         this.clock = clock;
+        this.meterRegistry = null;
+    }
+
+    @Autowired
+    public ReconciliationTransactionService(LedgerLineRepository ledgerLineRepository,
+                                            JournalEntryRepository journalEntryRepository,
+                                            ReconciliationQuarantineRepository quarantineRepository,
+                                            Clock clock,
+                                            ObjectProvider<MeterRegistry> meterRegistryProvider) {
+        this.ledgerLineRepository = ledgerLineRepository;
+        this.journalEntryRepository = journalEntryRepository;
+        this.quarantineRepository = quarantineRepository;
+        this.clock = clock;
+        this.meterRegistry = meterRegistryProvider.getIfAvailable();
     }
 
     /**
@@ -103,6 +121,7 @@ public class ReconciliationTransactionService {
 
         if (!newQuarantines.isEmpty()) {
             quarantineRepository.saveAll(newQuarantines);
+            recordQuarantines("payment_to_ledger", newQuarantines);
             log.warn("Quarantined {} discrepant orders in payment->ledger batch reconciliation", newQuarantines.size());
         }
         return newQuarantines.size();
@@ -158,9 +177,21 @@ public class ReconciliationTransactionService {
 
         if (!newQuarantines.isEmpty()) {
             quarantineRepository.saveAll(newQuarantines);
+            recordQuarantines("ledger_to_payment", newQuarantines);
             log.warn("Quarantined {} orphan/mismatched orders in ledger->payment sweep", newQuarantines.size());
         }
         return newQuarantines.size();
+    }
+
+    private void recordQuarantines(String direction, List<ReconciliationQuarantineEntity> quarantines) {
+        if (meterRegistry == null) {
+            return;
+        }
+        for (ReconciliationQuarantineEntity q : quarantines) {
+            meterRegistry.counter("bnpl.reconciliation.quarantined",
+                    "direction", direction,
+                    "reason", q.getReason()).increment();
+        }
     }
 
     @Transactional(readOnly = true)

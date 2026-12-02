@@ -1,5 +1,7 @@
 package com.bnpl.bki.controller;
 
+import com.bnpl.common.security.BnplSecurityRoles;
+import com.bnpl.common.security.BnplServiceTokenCodec;
 import com.bnpl.bki.client.CustomerProfileClient;
 import com.bnpl.bki.domain.BkiEventType;
 import com.bnpl.bki.domain.BkiExportQueueEntity;
@@ -21,6 +23,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import net.javacrumbs.shedlock.core.LockProvider;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -53,8 +56,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest
 @AutoConfigureMockMvc
+@AutoConfigureObservability
 @Testcontainers
 class BkiGatewayIntegrationTest {
+
+    private static final String AUTH_SECRET = "bnpl_internal_auth_secret_dev_2026_9f8e7d6c5b4a3f2e1d0c";
 
     @Container
     static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine")
@@ -165,7 +171,14 @@ class BkiGatewayIntegrationTest {
                 && item.getExportedAt() != null);
 
         // Keyset cursor pagination over EXPORTED rows
+        String authHeader = BnplSecurityRoles.BEARER_PREFIX + BnplServiceTokenCodec.issueToken(
+                "risk-scoring-service", List.of(BnplSecurityRoles.ROLE_INTERNAL_SERVICE), AUTH_SECRET, java.time.Clock.systemUTC());
+
+        mockMvc.perform(get("/actuator/prometheus")).andExpect(status().isOk());
+        mockMvc.perform(get("/v1/bki/queue")).andExpect(status().isUnauthorized());
+
         MvcResult page1Res = mockMvc.perform(get("/v1/bki/queue")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, authHeader)
                         .param("status", "EXPORTED")
                         .param("limit", "2"))
                 .andExpect(status().isOk())
@@ -176,6 +189,7 @@ class BkiGatewayIntegrationTest {
 
         BkiQueueItemResponse cursor = page1.get(1);
         MvcResult page2Res = mockMvc.perform(get("/v1/bki/queue")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, authHeader)
                         .param("status", "EXPORTED")
                         .param("lastCreatedAt", cursor.createdAt().toString())
                         .param("lastId", cursor.id().toString())
@@ -213,14 +227,22 @@ class BkiGatewayIntegrationTest {
         assertThat(immediateRun.exportedCount()).isZero();
         assertThat(immediateRun.failedCount()).isZero();
 
-        // Async HTTP export trigger returns 202 Accepted
+        // Async HTTP export trigger requires auth and returns 202 Accepted when authorized
         mockMvc.perform(post("/v1/bki/export/run"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/v1/bki/export/run")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, authHeader))
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.status").value("ACCEPTED"));
 
-        // Mock Credit Report endpoint
+        // Mock Credit Report endpoint requires auth
         String creditReportReq = objectMapper.writeValueAsString(new CreditReportRequest(userId, "45109999"));
         mockMvc.perform(post("/internal/v1/bki/credit-report")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(creditReportReq))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/internal/v1/bki/credit-report")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, authHeader)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(creditReportReq))
                 .andExpect(status().isOk())

@@ -2,6 +2,8 @@ package com.bnpl.ledger.service;
 
 import com.bnpl.common.events.OrderAuthorizedEvent;
 import com.bnpl.common.events.PaymentSettledEvent;
+import com.bnpl.common.security.BnplSecurityRoles;
+import com.bnpl.common.security.BnplServiceTokenCodec;
 import com.bnpl.ledger.domain.JournalEntryEntity;
 import com.bnpl.ledger.domain.QuarantineStatus;
 import com.bnpl.ledger.dto.ResolveQuarantineRequest;
@@ -16,6 +18,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -50,9 +53,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest
 @AutoConfigureMockMvc
+@AutoConfigureObservability
 @Testcontainers
 class LedgerHardeningIntegrationTest {
 
+    private static final String AUTH_SECRET = "bnpl_internal_auth_secret_dev_2026_9f8e7d6c5b4a3f2e1d0c";
+    private static final java.util.concurrent.atomic.AtomicReference<String> lastOutboundAuth =
+            new java.util.concurrent.atomic.AtomicReference<>();
     private static HttpServer paymentMockServer;
     private static int paymentMockPort;
     private static final UUID ORDER_MATCHED = UUID.fromString("00000000-0000-0000-0000-000000000011");
@@ -78,6 +85,7 @@ class LedgerHardeningIntegrationTest {
         });
 
         paymentMockServer.createContext("/internal/v1/payments/settled-orders", exchange -> {
+            lastOutboundAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
             String query = exchange.getRequestURI().getQuery();
             String resp;
             if (query != null && query.contains("lastSeenOrderId")) {
@@ -174,12 +182,23 @@ class LedgerHardeningIntegrationTest {
                 new PaymentSettledEvent(settleEventId, UUID.randomUUID(), ORDER_MATCHED, UUID.randomUUID(),
                         null, 1, new BigDecimal("25.00"), "RUB", "tx_r4", pastTime));
 
+        String adminBearer = BnplSecurityRoles.BEARER_PREFIX + BnplServiceTokenCodec.issueToken(
+                "ops-finance", List.of(BnplSecurityRoles.ROLE_ADMIN), AUTH_SECRET, java.time.Clock.systemUTC());
+
+        mockMvc.perform(get("/actuator/prometheus")).andExpect(status().isOk());
+        mockMvc.perform(get("/v1/ledger/quarantine")).andExpect(status().isUnauthorized());
+
         // 1. First HTTP reversal succeeds; second HTTP reversal returns 409 CONFLICT (DUPLICATE_REVERSAL)
         mockMvc.perform(post("/v1/ledger/entries/{id}/reverse", posted.getId()))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/v1/ledger/entries/{id}/reverse", posted.getId())
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, adminBearer))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("REVERSED"));
 
-        mockMvc.perform(post("/v1/ledger/entries/{id}/reverse", posted.getId()))
+        mockMvc.perform(post("/v1/ledger/entries/{id}/reverse", posted.getId())
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, adminBearer))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DUPLICATE_REVERSAL"));
 
@@ -210,11 +229,13 @@ class LedgerHardeningIntegrationTest {
         assertThat(openItems).hasSize(1);
         UUID quarantineId = openItems.get(0).getId();
 
-        mockMvc.perform(get("/v1/ledger/quarantine"))
+        mockMvc.perform(get("/v1/ledger/quarantine")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, adminBearer))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].orderId").value(ORDER_MISMATCH.toString()));
 
         mockMvc.perform(patch("/v1/ledger/quarantine/{id}/resolve", quarantineId)
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, adminBearer)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(
                                 new ResolveQuarantineRequest("ops-admin", "Verified bank batch adjustment"))))
@@ -223,11 +244,21 @@ class LedgerHardeningIntegrationTest {
                 .andExpect(jsonPath("$.resolvedBy").value("ops-admin"));
 
         // 5. Async reconciliation trigger returns 202 Accepted
-        mockMvc.perform(post("/v1/ledger/reconciliation/run"))
+        mockMvc.perform(post("/v1/ledger/reconciliation/run")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, adminBearer))
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.status").value("ACCEPTED"));
 
-        // Ensure bidirectional reconciliationJob executes cleanly against mock payment server
+        // Ensure bidirectional reconciliationJob executes cleanly against mock payment server with signed JWT
         reconciliationJob.executeReconciliationAsOf(Instant.now());
+        String outboundJwt = lastOutboundAuth.get();
+        assertThat(outboundJwt).startsWith(BnplSecurityRoles.BEARER_PREFIX);
+        assertThat(BnplServiceTokenCodec.verifyToken(
+                outboundJwt.substring(BnplSecurityRoles.BEARER_PREFIX.length()),
+                AUTH_SECRET, java.time.Clock.systemUTC()))
+                .isPresent()
+                .get()
+                .extracting(BnplServiceTokenCodec.ServiceClaims::sub)
+                .isEqualTo("ledger-service");
     }
 }

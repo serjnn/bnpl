@@ -59,6 +59,8 @@ spring:
       value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
 
 bnpl:
+  security:
+    internal-auth-secret: ${BNPL_INTERNAL_AUTH_SECRET:bnpl_internal_auth_secret_dev_2026_9f8e7d6c5b4a3f2e1d0c}
   billing:
     cron: ${BNPL_BILLING_CRON:0 0 1 * * ?}
     batch-size: 50
@@ -68,3 +70,17 @@ bnpl:
       multiplier: 4.0
       max-interval-ms: 16000
       max-retries: 3
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: when_authorized
+  metrics:
+    tags:
+      application: ${spring.application.name}

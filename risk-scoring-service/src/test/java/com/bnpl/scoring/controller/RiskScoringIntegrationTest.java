@@ -1,5 +1,7 @@
 package com.bnpl.scoring.controller;
 
+import com.bnpl.common.security.BnplSecurityRoles;
+import com.bnpl.common.security.BnplServiceTokenCodec;
 import com.bnpl.scoring.client.BkiGatewayClient;
 import com.bnpl.scoring.client.CustomerProfileClient;
 import com.bnpl.scoring.dto.BkiCreditReportDto;
@@ -12,6 +14,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -45,8 +48,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest
 @AutoConfigureMockMvc
+@AutoConfigureObservability
 @Testcontainers
 class RiskScoringIntegrationTest {
+
+    private static final String AUTH_SECRET = "bnpl_internal_auth_secret_dev_2026_9f8e7d6c5b4a3f2e1d0c";
 
     @Container
     static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine")
@@ -92,8 +98,14 @@ class RiskScoringIntegrationTest {
     @MockBean
     private CustomerProfileClient customerProfileClient;
 
+    private String checkoutBearer() {
+        return BnplSecurityRoles.BEARER_PREFIX + BnplServiceTokenCodec.issueToken(
+                "checkout-service", List.of(BnplSecurityRoles.ROLE_INTERNAL_SERVICE), AUTH_SECRET, java.time.Clock.systemUTC());
+    }
+
     @Test
     void shouldCacheBkiWithPassportHashEnforceSlidingVelocityAndManageStopList() throws Exception {
+        String authHeader = checkoutBearer();
         UUID userId = UUID.randomUUID();
         when(customerProfileClient.fetchCustomerPii(userId)).thenReturn(Optional.of(
                 new CustomerPiiDto(userId, "Test User", "4510123456", new BigDecimal("100000.00"))
@@ -102,11 +114,21 @@ class RiskScoringIntegrationTest {
                 UUID.randomUUID(), userId, "NBKI_MOCK", new BigDecimal("15000.00"), 760, 1, 0, Instant.now()
         ));
 
+        // 0. Health/Prometheus permitted; unauthenticated scoring/stop-list rejected 401
+        mockMvc.perform(get("/actuator/prometheus")).andExpect(status().isOk());
+        mockMvc.perform(get("/v1/scoring/stop-list")).andExpect(status().isUnauthorized());
+
         // 1. Fast Track (< 50,000 RUB)
         ScoringEvaluateRequest fastReq = new ScoringEvaluateRequest(
                 UUID.randomUUID(), UUID.randomUUID(), new BigDecimal("12000.00"), "hash_fast"
         );
         mockMvc.perform(post("/v1/scoring/evaluate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(fastReq)))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/v1/scoring/evaluate")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, authHeader)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(fastReq)))
                 .andExpect(status().isOk())
@@ -118,6 +140,7 @@ class RiskScoringIntegrationTest {
                 UUID.randomUUID(), userId, new BigDecimal("60000.00"), "hash_heavy"
         );
         mockMvc.perform(post("/v1/scoring/evaluate")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, authHeader)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(heavy1)))
                 .andExpect(status().isOk())
@@ -137,6 +160,7 @@ class RiskScoringIntegrationTest {
                 UUID.randomUUID(), userId, new BigDecimal("55000.00"), "hash_heavy"
         );
         mockMvc.perform(post("/v1/scoring/evaluate")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, authHeader)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(heavy2)))
                 .andExpect(status().isOk())
@@ -148,12 +172,15 @@ class RiskScoringIntegrationTest {
 
         // 4. Stop-list add, keyset listing, rejection, soft DELETE, and 404 on second delete
         mockMvc.perform(post("/v1/scoring/stop-list")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, authHeader)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(new StopListRequest("hash_blocked", "FRAUD"))))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.active").value(true));
 
-        MvcResult listRes = mockMvc.perform(get("/v1/scoring/stop-list").param("limit", "10"))
+        MvcResult listRes = mockMvc.perform(get("/v1/scoring/stop-list")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, authHeader)
+                        .param("limit", "10"))
                 .andExpect(status().isOk())
                 .andReturn();
         List<StopListResponse> stopList = objectMapper.readValue(
@@ -161,6 +188,7 @@ class RiskScoringIntegrationTest {
         assertThat(stopList).extracting(StopListResponse::cardBlindHash).contains("hash_blocked");
 
         mockMvc.perform(post("/v1/scoring/evaluate")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, authHeader)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(new ScoringEvaluateRequest(
                                 UUID.randomUUID(), UUID.randomUUID(), new BigDecimal("5000.00"), "hash_blocked"))))
@@ -168,13 +196,16 @@ class RiskScoringIntegrationTest {
                 .andExpect(jsonPath("$.decision").value("REJECTED"))
                 .andExpect(jsonPath("$.rejectionReason").value("CARD_IN_STOP_LIST: FRAUD"));
 
-        mockMvc.perform(delete("/v1/scoring/stop-list/{hash}", "hash_blocked"))
+        mockMvc.perform(delete("/v1/scoring/stop-list/{hash}", "hash_blocked")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, authHeader))
                 .andExpect(status().isNoContent());
 
-        mockMvc.perform(delete("/v1/scoring/stop-list/{hash}", "hash_blocked"))
+        mockMvc.perform(delete("/v1/scoring/stop-list/{hash}", "hash_blocked")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, authHeader))
                 .andExpect(status().isNotFound());
 
         mockMvc.perform(post("/v1/scoring/evaluate")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, authHeader)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(new ScoringEvaluateRequest(
                                 UUID.randomUUID(), UUID.randomUUID(), new BigDecimal("5000.00"), "hash_blocked"))))
@@ -185,6 +216,7 @@ class RiskScoringIntegrationTest {
         UUID velocityUser = UUID.randomUUID();
         for (int i = 1; i <= 5; i++) {
             mockMvc.perform(post("/v1/scoring/evaluate")
+                            .header(BnplSecurityRoles.AUTHORIZATION_HEADER, authHeader)
                             .contentType(MediaType.APPLICATION_JSON)
                             .content(objectMapper.writeValueAsString(new ScoringEvaluateRequest(
                                     UUID.randomUUID(), velocityUser, new BigDecimal("2000.00"), "hash_vel_" + i))))
@@ -193,6 +225,7 @@ class RiskScoringIntegrationTest {
         }
 
         mockMvc.perform(post("/v1/scoring/evaluate")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, authHeader)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(new ScoringEvaluateRequest(
                                 UUID.randomUUID(), velocityUser, new BigDecimal("2000.00"), "hash_vel_6"))))

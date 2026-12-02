@@ -189,3 +189,11 @@
 - [x] `notification-service` (`002-r5-notification-hardening.sql`):
   - Replaced split-transaction inbox with single-transaction `processed_events` claim + `PENDING` notification persistence, external gateway dispatch outside `@Transactional`, exponential retry backoff (`RETRYING` -> `FAILED`), and `NotificationRetryJob` using PostgreSQL `FOR UPDATE SKIP LOCKED`.
   - Added keyset cursor pagination `(created_at, id)` on `GET /v1/notifications/user/{userId}` and verified `PaymentSettledEvent` recipient mapping under `event.userId()` (`4` tests passed).
+
+### Phase R6: Security, Observability & End-to-End Verification
+- [x] `common-contracts`: implemented HS256 JWT service authentication (`BnplServiceTokenCodec`, `BnplServiceAuthFilter`, `BnplSecurityFilterFactory`, `BnplSecurityRoles`), outgoing JWT + `X-Order-Id` interceptor in `BnplRestClientFactory`, `X-Order-Id` MDC propagation in `CorrelationIdFilter`, and optional `MeterRegistry` metrics (`bnpl.outbox.dispatched`, `bnpl.outbox.failed`) in `BnplOutboxDispatcher` (`24` tests passed).
+- [x] All 8 microservices (`payment`, `checkout`, `schedule`, `ledger`, `customer-profile`, `bki-gateway`, `risk-scoring`, `notification`):
+  - Added `spring-boot-starter-security` filter chains protecting `/internal/**` and admin/operational endpoints (`401`/`403` RFC 7807 `ProblemDetail`) while exposing `/actuator/health/readiness`, `/actuator/health/liveness`, and `/actuator/prometheus`.
+  - Wired `BnplRestClientFactory.serviceAuthInterceptor(...)` across all internal `RestClient` callers (`checkout`, `ledger`, `bki-gateway`, `risk-scoring`), and derived `accessor_service` in `customer-profile-service` strictly from the verified JWT principal (preventing `X-Caller-Service` spoofing).
+  - Added `micrometer-registry-prometheus` + domain KPIs (`bnpl.checkout.outcomes`, `bnpl.reconciliation.quarantined`, `bnpl.bki.cache.requests`, `bnpl.scoring.decisions`) and updated `README.md`.
+- [x] Full reactor verification (`mvn clean verify -B`): `98` tests across all `10` Maven modules (`24 + 17 + 11 + 10 + 10 + 8 + 5 + 9 + 4`), `0` failures, `0` errors (`BUILD SUCCESS`).

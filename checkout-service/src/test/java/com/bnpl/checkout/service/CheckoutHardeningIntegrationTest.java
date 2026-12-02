@@ -7,12 +7,15 @@ import com.bnpl.checkout.dto.CheckoutResponse;
 import com.bnpl.checkout.repository.BnplOrderRepository;
 import com.bnpl.checkout.repository.OutboxMessageRepository;
 import com.bnpl.common.enums.OrderStatus;
+import com.bnpl.common.security.BnplSecurityRoles;
+import com.bnpl.common.security.BnplServiceTokenCodec;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
@@ -47,12 +50,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest
 @AutoConfigureMockMvc
+@AutoConfigureObservability
 @Testcontainers
 class CheckoutHardeningIntegrationTest {
 
     private static HttpServer downstreamServer;
     private static ExecutorService serverExecutor;
     private static int downstreamPort;
+    private static final AtomicReference<String> lastPaymentAuthHeader = new AtomicReference<>();
     private static final AtomicBoolean simulatePaymentTimeout = new AtomicBoolean(false);
     private static final AtomicReference<String> inquiryStatus = new AtomicReference<>("SUCCEEDED");
     private static final AtomicBoolean voidCalled = new AtomicBoolean(false);
@@ -89,6 +94,7 @@ class CheckoutHardeningIntegrationTest {
         });
 
         downstreamServer.createContext("/v1/payments/charge", exchange -> {
+            lastPaymentAuthHeader.set(exchange.getRequestHeaders().getFirst("Authorization"));
             if (blockFirstPayment.get()) {
                 try {
                     paymentInFlightGate.await(5, TimeUnit.SECONDS);
@@ -226,6 +232,19 @@ class CheckoutHardeningIntegrationTest {
                 .toList();
         assertThat(outbox).hasSize(1);
         assertThat(outbox.get(0).getAggregateId()).isEqualTo(unknownResp.orderId());
+
+        // Verify checkout-service attached a valid signed JWT on outbound internal HTTP call + metrics exposed
+        String outboundAuth = lastPaymentAuthHeader.get();
+        assertThat(outboundAuth).startsWith(BnplSecurityRoles.BEARER_PREFIX);
+        var claims = BnplServiceTokenCodec.verifyToken(
+                outboundAuth.substring(BnplSecurityRoles.BEARER_PREFIX.length()),
+                "bnpl_internal_auth_secret_dev_2026_9f8e7d6c5b4a3f2e1d0c",
+                java.time.Clock.systemUTC());
+        assertThat(claims).isPresent();
+        assertThat(claims.get().sub()).isEqualTo("checkout-service");
+
+        mockMvc.perform(get("/actuator/prometheus"))
+                .andExpect(status().isOk());
     }
 
     @Test

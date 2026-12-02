@@ -8,6 +8,8 @@ import com.bnpl.common.enums.ScheduleStatus;
 import com.bnpl.common.events.PaymentSettledEvent;
 import com.bnpl.common.kafka.BnplKafkaEventSupport;
 import com.bnpl.common.kafka.BnplKafkaHeaders;
+import com.bnpl.common.security.BnplSecurityRoles;
+import com.bnpl.common.security.BnplServiceTokenCodec;
 import com.bnpl.schedule.domain.InstallmentEntity;
 import com.bnpl.schedule.domain.OutboxMessageEntity;
 import com.bnpl.schedule.domain.PaymentScheduleEntity;
@@ -23,6 +25,7 @@ import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -49,12 +52,14 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest
 @AutoConfigureMockMvc
+@AutoConfigureObservability
 @Testcontainers
 class ScheduleOutboxKafkaIntegrationTest {
 
@@ -204,8 +209,15 @@ class ScheduleOutboxKafkaIntegrationTest {
                     .isEqualTo(KafkaTopics.ORDERS_EVENTS);
         }
 
-        // Verify billing trigger endpoint returns 202 Accepted asynchronously
-        mockMvc.perform(post("/v1/schedules/billing/run"))
+        // Verify billing trigger requires service/admin JWT, then returns 202 Accepted when authorized
+        mockMvc.perform(get("/actuator/prometheus")).andExpect(status().isOk());
+        mockMvc.perform(post("/v1/schedules/billing/run")).andExpect(status().isUnauthorized());
+
+        String adminBearer = BnplSecurityRoles.BEARER_PREFIX + BnplServiceTokenCodec.issueToken(
+                "ops-scheduler", List.of(BnplSecurityRoles.ROLE_ADMIN),
+                "bnpl_internal_auth_secret_dev_2026_9f8e7d6c5b4a3f2e1d0c", Clock.systemUTC());
+        mockMvc.perform(post("/v1/schedules/billing/run")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, adminBearer))
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.status").value("ACCEPTED"));
     }

@@ -41,6 +41,22 @@ spring:
     password: ${SPRING_LIQUIBASE_PASSWORD:PiiMigratorPass2026!}
 
 bnpl:
+  security:
+    internal-auth-secret: ${BNPL_INTERNAL_AUTH_SECRET:bnpl_internal_auth_secret_dev_2026_9f8e7d6c5b4a3f2e1d0c}
   pii:
     master-kek-base64: ${PII_MASTER_KEK_BASE64:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
     blind-index-pepper: ${PII_BLIND_INDEX_PEPPER:pii_pep_9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: when_authorized
+  metrics:
+    tags:
+      application: ${spring.application.name}

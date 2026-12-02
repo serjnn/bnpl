@@ -8,8 +8,10 @@ import com.bnpl.checkout.dto.CheckoutRequest;
 import com.bnpl.checkout.dto.CheckoutResponse;
 import com.bnpl.common.crypto.CardUtils;
 import com.bnpl.common.money.InstallmentPlanCalculator;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -29,15 +31,26 @@ public class CheckoutService {
     private final PaymentServiceClient paymentServiceClient;
     private final RiskScoringClient riskScoringClient;
     private final CheckoutProperties checkoutProperties;
+    private final MeterRegistry meterRegistry;
 
     public CheckoutService(CheckoutTransactionService transactionService,
                            PaymentServiceClient paymentServiceClient,
                            RiskScoringClient riskScoringClient,
                            CheckoutProperties checkoutProperties) {
+        this(transactionService, paymentServiceClient, riskScoringClient, checkoutProperties, null);
+    }
+
+    @Autowired
+    public CheckoutService(CheckoutTransactionService transactionService,
+                           PaymentServiceClient paymentServiceClient,
+                           RiskScoringClient riskScoringClient,
+                           CheckoutProperties checkoutProperties,
+                           MeterRegistry meterRegistry) {
         this.transactionService = transactionService;
         this.paymentServiceClient = paymentServiceClient;
         this.riskScoringClient = riskScoringClient;
         this.checkoutProperties = checkoutProperties;
+        this.meterRegistry = meterRegistry;
     }
 
     /**
@@ -84,6 +97,7 @@ public class CheckoutService {
                     orderId, scoringResult.track(), scoringResult.rejectionReason());
             BnplOrderEntity rejectedOrder = transactionService.finalizeOrder(
                     orderId, null, scoringResult.rejectionReason());
+            recordCheckoutOutcome(rejectedOrder.getStatus().name());
             return CheckoutResponse.fromEntity(rejectedOrder);
         }
 
@@ -98,7 +112,14 @@ public class CheckoutService {
         // STEP 4 (Short Atomic Tx): Finalize AUTHORIZED / PAYMENT_UNKNOWN / REJECTED + Outbox
         BnplOrderEntity finalizedOrder = transactionService.finalizeOrder(
                 orderId, paymentResult, paymentResult.failureCode());
+        recordCheckoutOutcome(finalizedOrder.getStatus().name());
         return CheckoutResponse.fromEntity(finalizedOrder);
+    }
+
+    private void recordCheckoutOutcome(String outcome) {
+        if (meterRegistry != null) {
+            meterRegistry.counter("bnpl.checkout.outcomes", "outcome", outcome).increment();
+        }
     }
 
     static String computeRequestHash(CheckoutRequest request) {

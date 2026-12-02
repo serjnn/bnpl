@@ -1,5 +1,7 @@
 package com.bnpl.pii.controller;
 
+import com.bnpl.common.security.BnplSecurityRoles;
+import com.bnpl.common.security.BnplServiceTokenCodec;
 import com.bnpl.pii.domain.CustomerProfileEntity;
 import com.bnpl.pii.domain.PiiAuditLogEntity;
 import com.bnpl.pii.dto.BatchPiiRequest;
@@ -11,6 +13,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
@@ -36,6 +39,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest
 @AutoConfigureMockMvc
+@AutoConfigureObservability
 @Testcontainers
 class CustomerProfileIntegrationTest {
 
@@ -60,6 +64,8 @@ class CustomerProfileIntegrationTest {
         registry.add("spring.liquibase.password", () -> "PiiMigratorPass2026!");
     }
 
+    private static final String AUTH_SECRET = "bnpl_internal_auth_secret_dev_2026_9f8e7d6c5b4a3f2e1d0c";
+
     @Autowired
     private MockMvc mockMvc;
 
@@ -72,8 +78,19 @@ class CustomerProfileIntegrationTest {
     @Autowired
     private ObjectMapper objectMapper;
 
+    private String bearerFor(String serviceName) {
+        return BnplSecurityRoles.BEARER_PREFIX + BnplServiceTokenCodec.issueToken(
+                serviceName, List.of(BnplSecurityRoles.ROLE_INTERNAL_SERVICE), AUTH_SECRET, java.time.Clock.systemUTC());
+    }
+
     @Test
-    void shouldStoreEncryptedPiiLookupViaBlindIndexAndAuditDecryption() throws Exception {
+    void shouldStoreEncryptedPiiLookupViaBlindIndexAndAuditVerifiedPrincipal() throws Exception {
+        // 0. Health & Prometheus endpoints exposed without auth; internal PII routes deny 401/403
+        mockMvc.perform(get("/actuator/health/readiness"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/actuator/prometheus"))
+                .andExpect(status().isOk());
+
         UUID userId = UUID.randomUUID();
         String createBody = objectMapper.writeValueAsString(new java.util.LinkedHashMap<String, Object>() {{
             put("userId", userId);
@@ -87,8 +104,26 @@ class CustomerProfileIntegrationTest {
             put("monthlyIncome", 180000.00);
         }});
 
-        // 1. Create encrypted profile
+        // Unauthenticated internal write is rejected with 401 UNAUTHORIZED
         mockMvc.perform(post("/internal/v1/profiles")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(createBody))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
+
+        // Wrong role is rejected with 403 FORBIDDEN
+        String wrongRoleBearer = BnplSecurityRoles.BEARER_PREFIX + BnplServiceTokenCodec.issueToken(
+                "read-only-viewer", List.of("ROLE_VIEWER"), AUTH_SECRET, java.time.Clock.systemUTC());
+        mockMvc.perform(post("/internal/v1/profiles")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, wrongRoleBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(createBody))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("FORBIDDEN"));
+
+        // 1. Create encrypted profile with verified internal service JWT
+        mockMvc.perform(post("/internal/v1/profiles")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, bearerFor("checkout-service"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(createBody))
                 .andExpect(status().isCreated())
@@ -103,6 +138,7 @@ class CustomerProfileIntegrationTest {
 
         // 2. O(1) Blind Index lookup via POST JSON body without decryption must NOT create an audit log
         mockMvc.perform(post("/internal/v1/profiles/lookup")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, bearerFor("risk-scoring-service"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(new ProfileLookupRequest("4510654321", null))))
                 .andExpect(status().isOk())
@@ -111,13 +147,15 @@ class CustomerProfileIntegrationTest {
 
         assertThat(auditLogRepository.findByUserIdOrderByAccessedAtDesc(userId)).isEmpty();
 
-        // 3. Decryption request without X-Caller-Service header must be rejected
-        mockMvc.perform(get("/internal/v1/profiles/{userId}/pii", userId))
-                .andExpect(status().isBadRequest());
-
-        // 4. Authorized PII decryption writes mandatory 152-FZ audit log
+        // 3. Decryption request without service JWT must return 401 UNAUTHORIZED
         mockMvc.perform(get("/internal/v1/profiles/{userId}/pii", userId)
-                        .header("X-Caller-Service", "bki-gateway-service")
+                        .header("X-Caller-Service", "spoofed-service"))
+                .andExpect(status().isUnauthorized());
+
+        // 4. Authorized PII decryption ignores spoofed X-Caller-Service header and records verified JWT sub
+        mockMvc.perform(get("/internal/v1/profiles/{userId}/pii", userId)
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, bearerFor("bki-gateway-service"))
+                        .header("X-Caller-Service", "hacker-spoof")
                         .header("X-Access-Reason", "218_FZ_EXPORT"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.userId").value(userId.toString()))
@@ -140,16 +178,19 @@ class CustomerProfileIntegrationTest {
 
         // Create two profiles
         mockMvc.perform(post("/internal/v1/profiles")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, bearerFor("checkout-service"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(profileJson(user1, "Olga Orlova", "4511 111111", "222-333-444 55", "+79990001122", 140000.00)))
                 .andExpect(status().isCreated());
         mockMvc.perform(post("/internal/v1/profiles")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, bearerFor("checkout-service"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(profileJson(user2, "Pavel Pavlov", "4512 222222", "333-444-555 66", "+79990003344", 210000.00)))
                 .andExpect(status().isCreated());
 
         // Same userId -> 409 PROFILE_ALREADY_EXISTS
         mockMvc.perform(post("/internal/v1/profiles")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, bearerFor("checkout-service"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(profileJson(user1, "Olga Duplicate", "4513 333333", "444-555-666 77", "+79990001122", 140000.00)))
                 .andExpect(status().isConflict())
@@ -157,6 +198,7 @@ class CustomerProfileIntegrationTest {
 
         // Different userId with same passport -> 409 DUPLICATE_IDENTITY_DOCUMENT
         mockMvc.perform(post("/internal/v1/profiles")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, bearerFor("checkout-service"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(profileJson(UUID.randomUUID(), "Impostor", "4511111111", "555-666-777 88", "+79990009999", 100000.00)))
                 .andExpect(status().isConflict())
@@ -164,7 +206,7 @@ class CustomerProfileIntegrationTest {
 
         // Missing profile PII read writes NOT_FOUND audit log in separate transaction
         mockMvc.perform(get("/internal/v1/profiles/{userId}/pii", missingUser)
-                        .header("X-Caller-Service", "risk-scoring-service")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, bearerFor("risk-scoring-service"))
                         .header("X-Access-Reason", "PDN_CHECK"))
                 .andExpect(status().isNotFound());
 
@@ -175,12 +217,13 @@ class CustomerProfileIntegrationTest {
 
         // Update user1 via PUT and verify batch-pii decrypts user1 + user2
         mockMvc.perform(put("/internal/v1/profiles/{userId}", user1)
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, bearerFor("checkout-service"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(profileJson(user1, "Olga Orlova-Updated", "4511 111111", "222-333-444 55", "+79990001122", 165000.00)))
                 .andExpect(status().isOk());
 
         mockMvc.perform(post("/internal/v1/profiles/batch-pii")
-                        .header("X-Caller-Service", "bki-gateway-service")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, bearerFor("bki-gateway-service"))
                         .header("X-Access-Reason", "BATCH_218_FZ_EXPORT")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(new BatchPiiRequest(List.of(user1, user2, missingUser)))))
@@ -189,7 +232,7 @@ class CustomerProfileIntegrationTest {
 
         // Additional read on user1 so we have 2 audit entries for cursor pagination
         mockMvc.perform(get("/internal/v1/profiles/{userId}/pii", user1)
-                        .header("X-Caller-Service", "risk-scoring-service")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, bearerFor("risk-scoring-service"))
                         .header("X-Access-Reason", "MANUAL_REVIEW"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.fullName").value("Olga Orlova-Updated"))
@@ -197,6 +240,7 @@ class CustomerProfileIntegrationTest {
 
         // Keyset cursor pagination on /audit-logs
         MvcResult page1Result = mockMvc.perform(get("/internal/v1/profiles/{userId}/audit-logs", user1)
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, bearerFor("compliance-service"))
                         .param("limit", "1"))
                 .andExpect(status().isOk())
                 .andReturn();
@@ -205,6 +249,7 @@ class CustomerProfileIntegrationTest {
         assertThat(page1).hasSize(1);
 
         MvcResult page2Result = mockMvc.perform(get("/internal/v1/profiles/{userId}/audit-logs", user1)
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, bearerFor("compliance-service"))
                         .param("lastAccessedAt", page1.get(0).accessedAt().toString())
                         .param("lastId", page1.get(0).id().toString())
                         .param("limit", "1"))
@@ -217,12 +262,12 @@ class CustomerProfileIntegrationTest {
 
         // Erase user1 (152-FZ) -> 204, ERASED audit log, then 404 on read
         mockMvc.perform(delete("/internal/v1/profiles/{userId}", user1)
-                        .header("X-Caller-Service", "compliance-service")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, bearerFor("compliance-service"))
                         .header("X-Access-Reason", "152_FZ_RIGHT_TO_ERASURE"))
                 .andExpect(status().isNoContent());
 
         mockMvc.perform(get("/internal/v1/profiles/{userId}/pii", user1)
-                        .header("X-Caller-Service", "risk-scoring-service")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, bearerFor("risk-scoring-service"))
                         .header("X-Access-Reason", "POST_ERASURE_CHECK"))
                 .andExpect(status().isNotFound());
 

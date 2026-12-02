@@ -5,6 +5,8 @@ import com.bnpl.common.constants.KafkaTopics;
 import com.bnpl.common.events.InstallmentPaidEvent;
 import com.bnpl.common.events.OrderAuthorizedEvent;
 import com.bnpl.common.kafka.BnplKafkaEventSupport;
+import com.bnpl.common.security.BnplSecurityRoles;
+import com.bnpl.common.security.BnplServiceTokenCodec;
 import com.bnpl.scoring.client.BkiGatewayClient;
 import com.bnpl.scoring.client.CustomerProfileClient;
 import com.bnpl.scoring.domain.CustomerExposureEntity;
@@ -148,9 +150,13 @@ class ScoringExposureKafkaIntegrationTest {
         when(bkiGatewayClient.fetchCreditReport(userId, "4510112233")).thenReturn(new BkiCreditReportDto(
                 UUID.randomUUID(), userId, "NBKI_MOCK", new BigDecimal("10000.00"), 740, 1, 0, Instant.now()));
 
+        String authHeader = BnplSecurityRoles.BEARER_PREFIX + BnplServiceTokenCodec.issueToken(
+                "checkout-service", List.of(BnplSecurityRoles.ROLE_INTERNAL_SERVICE),
+                "bnpl_internal_auth_secret_dev_2026_9f8e7d6c5b4a3f2e1d0c", java.time.Clock.systemUTC());
         ScoringEvaluateRequest secondOrder = new ScoringEvaluateRequest(
                 UUID.randomUUID(), userId, new BigDecimal("25000.00"), "hash_exp_2");
         mockMvc.perform(post("/v1/scoring/evaluate")
+                        .header(BnplSecurityRoles.AUTHORIZATION_HEADER, authHeader)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(secondOrder)))
                 .andExpect(status().isOk())

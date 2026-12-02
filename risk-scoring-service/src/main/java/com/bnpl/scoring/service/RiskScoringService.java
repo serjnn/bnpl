@@ -11,8 +11,10 @@ import com.bnpl.scoring.dto.BkiCreditReportDto;
 import com.bnpl.scoring.dto.CustomerPiiDto;
 import com.bnpl.scoring.dto.ScoringEvaluateRequest;
 import com.bnpl.scoring.dto.ScoringEvaluateResponse;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
@@ -37,6 +39,7 @@ public class RiskScoringService {
     private final CustomerProfileClient customerProfileClient;
     private final ScoringProperties properties;
     private final Clock clock;
+    private final MeterRegistry meterRegistry;
 
     public RiskScoringService(RiskScoringTransactionService transactionService,
                               VelocityCheckService velocityCheckService,
@@ -45,6 +48,19 @@ public class RiskScoringService {
                               CustomerProfileClient customerProfileClient,
                               ScoringProperties properties,
                               Clock clock) {
+        this(transactionService, velocityCheckService, bkiCacheService, bkiGatewayClient,
+                customerProfileClient, properties, clock, null);
+    }
+
+    @Autowired
+    public RiskScoringService(RiskScoringTransactionService transactionService,
+                              VelocityCheckService velocityCheckService,
+                              BkiReportCacheService bkiCacheService,
+                              BkiGatewayClient bkiGatewayClient,
+                              CustomerProfileClient customerProfileClient,
+                              ScoringProperties properties,
+                              Clock clock,
+                              MeterRegistry meterRegistry) {
         this.transactionService = transactionService;
         this.velocityCheckService = velocityCheckService;
         this.bkiCacheService = bkiCacheService;
@@ -52,6 +68,7 @@ public class RiskScoringService {
         this.customerProfileClient = customerProfileClient;
         this.properties = properties;
         this.clock = clock;
+        this.meterRegistry = meterRegistry;
     }
 
     /**
@@ -127,6 +144,9 @@ public class RiskScoringService {
             BkiFetchOutcome fetched = fetchWithSingleFlight(request.userId(), passportNumber, passportHashPrefix);
             report = fetched.report();
             cacheHit = fetched.cacheHit();
+        }
+        if (meterRegistry != null) {
+            meterRegistry.counter("bnpl.bki.cache.requests", "result", cacheHit ? "hit" : "miss").increment();
         }
 
         // Regulatory PDN includes external BKI obligations + monthly burden of active & new BNPL orders
@@ -217,6 +237,11 @@ public class RiskScoringService {
 
         try {
             ScoringDecisionEntity saved = transactionService.saveDecision(entity);
+            if (meterRegistry != null) {
+                meterRegistry.counter("bnpl.scoring.decisions",
+                        "track", saved.getTrack().name(),
+                        "decision", saved.getDecision().name()).increment();
+            }
             log.info("Scoring decision orderId={} track={} decision={} pdnRatio={} reason={} bkiCacheHit={}",
                     saved.getOrderId(), saved.getTrack(), saved.getDecision(),
                     saved.getPdnRatio(), saved.getRejectionReason(), cacheHit);

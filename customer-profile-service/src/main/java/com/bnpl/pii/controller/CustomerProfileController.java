@@ -14,6 +14,7 @@ import jakarta.validation.constraints.Min;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -57,31 +58,32 @@ public class CustomerProfileController {
     @DeleteMapping("/{userId}")
     public ResponseEntity<Void> eraseProfile(
             @PathVariable UUID userId,
-            @RequestHeader(value = "X-Caller-Service", required = false) String callerService,
+            Authentication authentication,
             @RequestHeader(value = "X-Access-Reason", required = false) String reason,
             HttpServletRequest servletRequest) {
-        profileService.eraseProfile(userId, callerService, reason, servletRequest.getRemoteAddr());
+        profileService.eraseProfile(
+                userId, resolveVerifiedCaller(authentication), reason, servletRequest.getRemoteAddr());
         return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/{userId}/pii")
     public ResponseEntity<DecryptedPiiResponse> getDecryptedPii(
             @PathVariable UUID userId,
-            @RequestHeader(value = "X-Caller-Service", required = false) String callerService,
+            Authentication authentication,
             @RequestHeader(value = "X-Access-Reason", required = false) String reason,
             HttpServletRequest servletRequest) {
-        return ResponseEntity.ok(
-                profileService.getDecryptedPii(userId, callerService, reason, servletRequest.getRemoteAddr()));
+        return ResponseEntity.ok(profileService.getDecryptedPii(
+                userId, resolveVerifiedCaller(authentication), reason, servletRequest.getRemoteAddr()));
     }
 
     @PostMapping("/batch-pii")
     public ResponseEntity<List<DecryptedPiiResponse>> getBatchDecryptedPii(
             @Valid @RequestBody BatchPiiRequest request,
-            @RequestHeader(value = "X-Caller-Service", required = false) String callerService,
+            Authentication authentication,
             @RequestHeader(value = "X-Access-Reason", required = false) String reason,
             HttpServletRequest servletRequest) {
         return ResponseEntity.ok(profileService.getDecryptedPiiBatch(
-                request.userIds(), callerService, reason, servletRequest.getRemoteAddr()));
+                request.userIds(), resolveVerifiedCaller(authentication), reason, servletRequest.getRemoteAddr()));
     }
 
     /**
@@ -99,5 +101,12 @@ public class CustomerProfileController {
             @RequestParam(required = false) UUID lastId,
             @RequestParam(defaultValue = "50") @Min(1) @Max(200) int limit) {
         return ResponseEntity.ok(profileService.getAuditLogs(userId, lastAccessedAt, lastId, limit));
+    }
+
+    private static String resolveVerifiedCaller(Authentication authentication) {
+        if (authentication == null || authentication.getName() == null || authentication.getName().isBlank()) {
+            throw new IllegalArgumentException("Authenticated service principal is required");
+        }
+        return authentication.getName();
     }
 }

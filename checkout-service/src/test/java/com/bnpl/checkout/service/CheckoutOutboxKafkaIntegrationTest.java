@@ -76,7 +76,7 @@ class CheckoutOutboxKafkaIntegrationTest {
         registry.add("spring.liquibase.user", () -> "checkout_migrator");
         registry.add("spring.liquibase.password", () -> "CheckoutMigratorPass2026!");
         registry.add("spring.kafka.bootstrap-servers", kafka::getBootstrapServers);
-        registry.add("spring.task.scheduling.enabled", () -> "false");
+        registry.add("bnpl.scheduling.enabled", () -> "false");
     }
 
     @Autowired

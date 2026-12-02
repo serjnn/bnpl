@@ -1,5 +1,7 @@
 package com.bnpl.checkout.controller;
 
+import com.bnpl.checkout.exception.CheckoutInProgressException;
+import com.bnpl.checkout.exception.IdempotencyMismatchException;
 import com.bnpl.common.web.BnplProblemDetailSupport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,6 +27,19 @@ public class CheckoutExceptionHandler {
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ProblemDetail handleValidationExceptions(MethodArgumentNotValidException ex) {
         return BnplProblemDetailSupport.validationError(ex, clock);
+    }
+
+    @ExceptionHandler(CheckoutInProgressException.class)
+    public ProblemDetail handleCheckoutInProgress(CheckoutInProgressException ex) {
+        return BnplProblemDetailSupport.create(
+                HttpStatus.CONFLICT, "CHECKOUT_IN_PROGRESS", ex.getMessage(), "Conflict", clock);
+    }
+
+    @ExceptionHandler(IdempotencyMismatchException.class)
+    public ProblemDetail handleIdempotencyMismatch(IdempotencyMismatchException ex) {
+        return BnplProblemDetailSupport.create(
+                HttpStatus.UNPROCESSABLE_ENTITY, "IDEMPOTENCY_PARAMETER_MISMATCH",
+                ex.getMessage(), "Unprocessable Entity", clock);
     }
 
     @ExceptionHandler(IllegalArgumentException.class)

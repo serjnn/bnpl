@@ -101,11 +101,13 @@ public class InstallmentSettlementService {
             return Optional.empty();
         }
 
-        installment.markPaid();
+        installment.markPaid(now);
         installmentRepository.save(installment);
 
         PaymentScheduleEntity schedule = installment.getSchedule();
-        schedule.reduceDebt(event.amount());
+        boolean hasOtherOverdue = installmentRepository.existsByScheduleIdAndStatusAndIdNot(
+                schedule.getId(), InstallmentStatus.OVERDUE, installment.getId());
+        schedule.reduceDebt(event.amount(), hasOtherOverdue);
         scheduleRepository.save(schedule);
 
         SettlementOutcome outcome = new SettlementOutcome(
@@ -163,8 +165,8 @@ public class InstallmentSettlementService {
             );
         }
 
-        log.info("Installment {} marked PAID, remaining debt for order {} is {}",
-                installment.getId(), schedule.getOrderId(), schedule.getRemainingDebt());
+        log.info("Installment {} marked PAID, schedule status={}, remaining debt for order {} is {}",
+                installment.getId(), schedule.getStatus(), schedule.getOrderId(), schedule.getRemainingDebt());
 
         return Optional.of(outcome);
     }
@@ -193,8 +195,21 @@ public class InstallmentSettlementService {
             return Optional.empty();
         }
 
-        installment.markOverdue();
+        if (installment.getStatus() == InstallmentStatus.PAID) {
+            log.warn("Ignoring delayed PAYMENT_FAILED event {} for already PAID installment {}",
+                    eventId, installment.getId());
+            return Optional.empty();
+        }
+
+        boolean transitionedToOverdue = installment.recordPaymentFailure(now);
         installmentRepository.save(installment);
+
+        if (!transitionedToOverdue) {
+            log.info("Installment {} moved to GRACE_PERIOD (retry {}/{}, nextRetryAt={})",
+                    installment.getId(), installment.getRetryCount(),
+                    installment.getMaxRetries(), installment.getNextRetryAt());
+            return Optional.empty();
+        }
 
         PaymentScheduleEntity schedule = installment.getSchedule();
         schedule.markOverdue();
@@ -234,7 +249,8 @@ public class InstallmentSettlementService {
                 now
         );
 
-        log.warn("Installment {} marked OVERDUE due to failure: {}", installment.getId(), reason);
+        log.warn("Installment {} exhausted {} retries and marked OVERDUE due to failure: {}",
+                installment.getId(), installment.getMaxRetries(), reason);
         return Optional.of(outcome);
     }
 }

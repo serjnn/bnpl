@@ -63,10 +63,6 @@
             <groupId>net.javacrumbs.shedlock</groupId>
             <artifactId>shedlock-provider-redis-spring</artifactId>
         </dependency>
-        <dependency>
-            <groupId>net.javacrumbs.shedlock</groupId>
-            <artifactId>shedlock-provider-jdbc-template</artifactId>
-        </dependency>
 
         <!-- Test dependencies (Zero H2: PostgreSQL Testcontainers + Liquibase only) -->
         <dependency>

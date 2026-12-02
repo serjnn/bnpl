@@ -108,10 +108,16 @@ public class PaymentScheduleEntity implements Persistable<UUID> {
     }
 
     public void reduceDebt(BigDecimal amount) {
+        reduceDebt(amount, false);
+    }
+
+    public void reduceDebt(BigDecimal amount, boolean hasRemainingOverdueInstallments) {
         this.remainingDebt = this.remainingDebt.subtract(amount);
         if (this.remainingDebt.compareTo(BigDecimal.ZERO) <= 0) {
             this.remainingDebt = BigDecimal.ZERO;
             this.status = ScheduleStatus.COMPLETED;
+        } else if (this.status == ScheduleStatus.OVERDUE && !hasRemainingOverdueInstallments) {
+            this.status = ScheduleStatus.ACTIVE;
         }
     }
 

@@ -6,7 +6,6 @@ import com.bnpl.checkout.config.CheckoutProperties;
 import com.bnpl.checkout.domain.BnplOrderEntity;
 import com.bnpl.checkout.dto.CheckoutRequest;
 import com.bnpl.checkout.dto.CheckoutResponse;
-import com.bnpl.checkout.repository.BnplOrderRepository;
 import com.bnpl.common.crypto.CardUtils;
 import com.bnpl.common.money.InstallmentPlanCalculator;
 import org.slf4j.Logger;
@@ -14,7 +13,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
-import java.util.Optional;
+import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.UUID;
 
 @Service
@@ -22,18 +25,15 @@ public class CheckoutService {
 
     private static final Logger log = LoggerFactory.getLogger(CheckoutService.class);
 
-    private final BnplOrderRepository orderRepository;
     private final CheckoutTransactionService transactionService;
     private final PaymentServiceClient paymentServiceClient;
     private final RiskScoringClient riskScoringClient;
     private final CheckoutProperties checkoutProperties;
 
-    public CheckoutService(BnplOrderRepository orderRepository,
-                           CheckoutTransactionService transactionService,
+    public CheckoutService(CheckoutTransactionService transactionService,
                            PaymentServiceClient paymentServiceClient,
                            RiskScoringClient riskScoringClient,
                            CheckoutProperties checkoutProperties) {
-        this.orderRepository = orderRepository;
         this.transactionService = transactionService;
         this.paymentServiceClient = paymentServiceClient;
         this.riskScoringClient = riskScoringClient;
@@ -42,78 +42,77 @@ public class CheckoutService {
 
     /**
      * Executes the checkout flow with strict transaction isolation:
-     * 1. Short Tx: Persist initial order (status = PAYMENT_PROCESSING) via CheckoutTransactionService.
-     * 2. STRICTLY OUTSIDE Tx: Call risk-scoring-service synchronously (Fast Track or Heavy Track PDN).
-     * 3. STRICTLY OUTSIDE Tx: If approved, call payment-service synchronously for 1st share (25%).
-     * 4. Short Tx: Finalize order (AUTHORIZED / REJECTED) and write outbox event via CheckoutTransactionService.
+     * 1. Short Tx: Atomically claim merchantOrderId via INSERT ON CONFLICT DO NOTHING (PAYMENT_PROCESSING).
+     * 2. STRICTLY OUTSIDE Tx: Resolve card blind hash (tokenized or edge PAN) + call risk-scoring-service.
+     * 3. STRICTLY OUTSIDE Tx: Call payment-service synchronously for 1st share (25%).
+     * 4. Short Tx: Finalize order (AUTHORIZED / PAYMENT_UNKNOWN / REJECTED) + atomic Outbox write.
      */
     public CheckoutResponse checkout(CheckoutRequest request) {
         BigDecimal firstShare = InstallmentPlanCalculator.calculateFirstShare(request.totalAmount());
+        String requestHash = computeRequestHash(request);
 
-        Optional<BnplOrderEntity> existing = orderRepository.findByMerchantOrderId(request.merchantOrderId());
-        if (existing.isPresent()) {
-            BnplOrderEntity entity = existing.get();
-            log.info("Order with merchantOrderId {} already exists with status {}", request.merchantOrderId(), entity.getStatus());
-            BigDecimal existingFirstShare = InstallmentPlanCalculator.calculateFirstShare(entity.getTotalAmount());
-            return new CheckoutResponse(
-                    entity.getId(),
-                    entity.getMerchantOrderId(),
-                    entity.getUserId(),
-                    entity.getTotalAmount(),
-                    existingFirstShare,
-                    entity.getStatus(),
-                    null,
-                    null,
-                    entity.getCreatedAt()
-            );
+        // STEP 1 (Short Atomic Tx): Claim idempotency or return existing order / 409 / 422
+        UUID candidateOrderId = UUID.randomUUID();
+        CheckoutTransactionService.ClaimOrderResult claim =
+                transactionService.claimOrGetOrder(candidateOrderId, request, requestHash);
+        if (!claim.claimed()) {
+            log.info("Order with merchantOrderId {} already exists with status {}",
+                    request.merchantOrderId(), claim.order().getStatus());
+            return CheckoutResponse.fromEntity(claim.order());
         }
 
-        UUID orderId = UUID.randomUUID();
+        UUID orderId = claim.order().getId();
+        boolean useToken = request.paymentMethodToken() != null && !request.paymentMethodToken().isBlank();
 
-        // STEP 1 (Short Transaction via dedicated service): Persist order in PAYMENT_PROCESSING state
-        transactionService.createInitialOrder(orderId, request);
+        // STEP 2 (STRICTLY OUTSIDE TRANSACTION): Resolve PCI-safe blind hash + synchronous risk scoring
+        String cardBlindHash;
+        if (useToken) {
+            PaymentServiceClient.TokenMetadata tokenMeta = paymentServiceClient
+                    .resolveToken(request.paymentMethodToken())
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "Unknown paymentMethodToken: " + request.paymentMethodToken()));
+            cardBlindHash = tokenMeta.cardBlindHash();
+        } else {
+            cardBlindHash = CardUtils.calculateBlindHash(request.pan(), checkoutProperties.blindIndexPepper());
+        }
 
-        // STEP 2 (STRICTLY OUTSIDE TRANSACTION): Synchronous underwriting via risk-scoring-service
-        String cardBlindHash = CardUtils.calculateBlindHash(request.pan(), checkoutProperties.blindIndexPepper());
         RiskScoringClient.ScoringResult scoringResult = riskScoringClient.evaluate(
                 orderId, request.userId(), request.totalAmount(), cardBlindHash);
 
         if (!"APPROVED".equalsIgnoreCase(scoringResult.decision())) {
             log.warn("Order {} rejected by risk-scoring-service: track={}, reason={}",
                     orderId, scoringResult.track(), scoringResult.rejectionReason());
-            BnplOrderEntity rejectedOrder = transactionService.finalizeOrder(orderId, null);
-            return new CheckoutResponse(
-                    rejectedOrder.getId(),
-                    rejectedOrder.getMerchantOrderId(),
-                    rejectedOrder.getUserId(),
-                    rejectedOrder.getTotalAmount(),
-                    firstShare,
-                    rejectedOrder.getStatus(),
-                    null,
-                    null,
-                    rejectedOrder.getCreatedAt()
-            );
+            BnplOrderEntity rejectedOrder = transactionService.finalizeOrder(
+                    orderId, null, scoringResult.rejectionReason());
+            return CheckoutResponse.fromEntity(rejectedOrder);
         }
 
         // STEP 3 (STRICTLY OUTSIDE TRANSACTION): Synchronous call to payment-service (zero DB connection held)
         String idempotencyKey = "checkout-" + orderId;
-        PaymentServiceClient.PaymentResult paymentResult = paymentServiceClient.chargeFirstShare(
-                orderId, request.userId(), firstShare, request.pan(), idempotencyKey
-        );
+        PaymentServiceClient.PaymentResult paymentResult = useToken
+                ? paymentServiceClient.chargeFirstShareWithToken(
+                        orderId, request.userId(), firstShare, request.paymentMethodToken(), idempotencyKey)
+                : paymentServiceClient.chargeFirstShare(
+                        orderId, request.userId(), firstShare, request.pan(), idempotencyKey);
 
-        // STEP 4 (Short Transaction via dedicated service): Update order status and atomically write outbox
-        BnplOrderEntity finalizedOrder = transactionService.finalizeOrder(orderId, paymentResult);
+        // STEP 4 (Short Atomic Tx): Finalize AUTHORIZED / PAYMENT_UNKNOWN / REJECTED + Outbox
+        BnplOrderEntity finalizedOrder = transactionService.finalizeOrder(
+                orderId, paymentResult, paymentResult.failureCode());
+        return CheckoutResponse.fromEntity(finalizedOrder);
+    }
 
-        return new CheckoutResponse(
-                finalizedOrder.getId(),
-                finalizedOrder.getMerchantOrderId(),
-                finalizedOrder.getUserId(),
-                finalizedOrder.getTotalAmount(),
-                firstShare,
-                finalizedOrder.getStatus(),
-                paymentResult.externalTxId(),
-                paymentResult.cardToken(),
-                finalizedOrder.getCreatedAt()
+    static String computeRequestHash(CheckoutRequest request) {
+        String canonical = String.join("|",
+                request.userId().toString(),
+                request.merchantOrderId(),
+                request.totalAmount().setScale(2, RoundingMode.HALF_UP).toPlainString(),
+                request.currency()
         );
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(canonical.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
     }
 }

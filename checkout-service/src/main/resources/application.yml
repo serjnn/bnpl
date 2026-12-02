@@ -52,6 +52,12 @@ spring:
       value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
 
 bnpl:
+  kafka:
+    retry:
+      initial-interval-ms: 1000
+      multiplier: 4.0
+      max-interval-ms: 16000
+      max-retries: 3
   checkout:
     payment-service-url: ${PAYMENT_SERVICE_URL:http://localhost:8082/v1/payments/charge}
     risk-scoring-service-url: ${RISK_SCORING_SERVICE_URL:http://localhost:8087/v1/scoring/evaluate}

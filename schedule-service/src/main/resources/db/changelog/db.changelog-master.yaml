@@ -3,3 +3,5 @@ databaseChangeLog:
       file: db/changelog/changes/001-init-schedule-schema.sql
   - include:
       file: db/changelog/changes/002-r2-schedule-outbox-and-inbox.sql
+  - include:
+      file: db/changelog/changes/003-r3-schedule-hardening.sql

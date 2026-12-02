@@ -5,6 +5,9 @@ import com.bnpl.schedule.dto.InstallmentResponse;
 import com.bnpl.schedule.dto.ScheduleResponse;
 import com.bnpl.schedule.repository.PaymentScheduleRepository;
 import com.bnpl.schedule.service.NightlyBillingScheduler;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -15,20 +18,26 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 
 @RestController
 @RequestMapping("/v1/schedules")
 public class ScheduleController {
 
+    private static final Logger log = LoggerFactory.getLogger(ScheduleController.class);
+
     private final PaymentScheduleRepository scheduleRepository;
     private final NightlyBillingScheduler nightlyBillingScheduler;
+    private final Executor billingTriggerExecutor;
 
     public ScheduleController(PaymentScheduleRepository scheduleRepository,
-                              NightlyBillingScheduler nightlyBillingScheduler) {
+                              NightlyBillingScheduler nightlyBillingScheduler,
+                              @Qualifier("billingTriggerExecutor") Executor billingTriggerExecutor) {
         this.scheduleRepository = scheduleRepository;
         this.nightlyBillingScheduler = nightlyBillingScheduler;
+        this.billingTriggerExecutor = billingTriggerExecutor;
     }
 
     @GetMapping("/{orderId}")
@@ -41,11 +50,17 @@ public class ScheduleController {
 
     @PostMapping("/billing/run")
     public ResponseEntity<Map<String, Object>> triggerBilling() {
-        Integer processed = nightlyBillingScheduler.executeBillingJob();
-        int processedCount = Optional.ofNullable(processed).orElse(0);
-        return ResponseEntity.ok(Map.of(
-                "status", "COMPLETED",
-                "processedInstallments", processedCount
+        CompletableFuture.runAsync(() -> {
+            try {
+                nightlyBillingScheduler.executeBillingJob();
+            } catch (Exception e) {
+                log.error("Async billing job execution failed: {}", e.getMessage(), e);
+            }
+        }, billingTriggerExecutor);
+
+        return ResponseEntity.accepted().body(Map.of(
+                "status", "ACCEPTED",
+                "message", "Nightly billing job scheduled asynchronously"
         ));
     }
 

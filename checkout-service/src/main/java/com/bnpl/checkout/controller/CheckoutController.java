@@ -1,12 +1,12 @@
 package com.bnpl.checkout.controller;
 
-import com.bnpl.checkout.domain.BnplOrderEntity;
 import com.bnpl.checkout.dto.CheckoutRequest;
 import com.bnpl.checkout.dto.CheckoutResponse;
 import com.bnpl.checkout.repository.BnplOrderRepository;
 import com.bnpl.checkout.service.CheckoutService;
-import com.bnpl.common.money.InstallmentPlanCalculator;
+import com.bnpl.common.enums.OrderStatus;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -15,7 +15,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.math.BigDecimal;
 import java.util.UUID;
 
 @RestController
@@ -33,29 +32,17 @@ public class CheckoutController {
     @PostMapping("/checkout")
     public ResponseEntity<CheckoutResponse> checkout(@Valid @RequestBody CheckoutRequest request) {
         CheckoutResponse response = checkoutService.checkout(request);
-        return ResponseEntity.ok(response);
+        HttpStatus status = response.status() == OrderStatus.PAYMENT_UNKNOWN
+                ? HttpStatus.ACCEPTED
+                : HttpStatus.OK;
+        return ResponseEntity.status(status).body(response);
     }
 
     @GetMapping("/{id}")
     public ResponseEntity<CheckoutResponse> getOrder(@PathVariable UUID id) {
         return orderRepository.findById(id)
-                .map(this::toResponse)
+                .map(CheckoutResponse::fromEntity)
                 .map(ResponseEntity::ok)
                 .orElse(ResponseEntity.notFound().build());
-    }
-
-    private CheckoutResponse toResponse(BnplOrderEntity entity) {
-        BigDecimal firstShare = InstallmentPlanCalculator.calculateFirstShare(entity.getTotalAmount());
-        return new CheckoutResponse(
-                entity.getId(),
-                entity.getMerchantOrderId(),
-                entity.getUserId(),
-                entity.getTotalAmount(),
-                firstShare,
-                entity.getStatus(),
-                null,
-                null,
-                entity.getCreatedAt()
-        );
     }
 }

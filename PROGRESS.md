@@ -157,3 +157,16 @@
 - [x] Fixed `LazyInitializationException` in `schedule-service` `NightlyBillingScheduler` + `InstallmentStateService` (returns immutable `ProcessingInstallmentCommandData` record and writes `ProcessPaymentCommand` to outbox; also fixed ShedLock primitive `int` return type -> `Integer`), and routed `InstallmentSettlementService` contract events through `schedule_schema.outbox_messages`.
 - [x] Wired `BnplKafkaErrorHandling` (`DefaultErrorHandler` with exponential backoff -> `DeadLetterPublishingRecoverer` to `bnpl.dlq`) and explicit `eventType`-based routing (removing swallowed exceptions and JSON property sniffing) across `payment-service`, `schedule-service`, `ledger-service`, `bki-gateway-service`, and `notification-service`.
 - [x] Verified full reactor `mvn test` (`74` tests across all 10 modules, including PostgreSQL 16 + Redis 7 + Apache Kafka Testcontainers DLQ & `SKIP LOCKED` concurrency tests).
+
+### Phase R3: Payment, Checkout & Schedule Correctness
+- [x] `common-contracts`: added `OrderStatus.PAYMENT_UNKNOWN` and `PaymentStatus.UNKNOWN` for ambiguous transport/timeout recovery without ghost charges.
+- [x] `payment-service` (`004-r3-payment-hardening.sql`):
+  - Added `payment_methods` tokenization (`POST /v1/payments/tokenize`, `GET /v1/payments/tokens/{cardToken}`) resolving real `card_mask` & `card_blind_hash` on token charges, plus `webhook_dedup`, `request_hash`, `failure_code`, `failure_reason`, `settled_at`, and covering reconciliation indexes.
+  - Hardened `IdempotencyService` with owned-token Redis Lua unlock, fail-closed `503` on Redis outage, `422 IDEMPOTENCY_PARAMETER_MISMATCH` hash checks, `409 PAYMENT_IN_PROGRESS`, and strict exclusion of non-terminal states (`PROCESSING`, `UNKNOWN`) from Redis cache.
+  - Fixed `*9999` MockBank delay (`4500ms > 3000ms` timeout) -> `AcquiringBankClient` marks timeouts `UNKNOWN`; added `/v1/payments/by-idempotency-key/{key}`, `/v1/payments/{id}/void`, `asOf` watermark on `/internal/v1/payments/settled-orders`, and webhook `@Valid` + `+-5m` replay window + strict state machine + cache eviction (`17` tests passed).
+- [x] `checkout-service` (`003-r3-checkout-hardening.sql`):
+  - Eliminated `merchantOrderId` TOCTOU race using atomic PostgreSQL `INSERT ... ON CONFLICT (merchant_order_id) DO NOTHING`, returning `409 CHECKOUT_IN_PROGRESS` or `422 IDEMPOTENCY_PARAMETER_MISMATCH`.
+  - Added `paymentMethodToken` support, `@DecimalMin("4.00")` / `@Digits` / `RUB` validation, full persisted fields on `GET /v1/orders/{id}`, `PAYMENT_UNKNOWN` (`202 Accepted`) on ambiguous payment outcomes, `CheckoutPaymentRecoveryService` (keyset inquiry + ghost-charge voiding), and `CheckoutPaymentResultListener` -> `bnpl.dlq` (`11` tests passed).
+- [x] `schedule-service` (`003-r3-schedule-hardening.sql`):
+  - Replaced broken `(status, due_date, id)` index with partial composite keyset indexes `(due_date, id)`, `(next_retry_at, id)`, and `(processing_started_at, id)` and removed dead JDBC `shedlock` dependency/table.
+  - Implemented `+1d` / `+3d` / `+7d` `GRACE_PERIOD` dunning before `OVERDUE`, `PAID` guard against delayed failure corruption, `OVERDUE -> ACTIVE` schedule restoration, stuck `PROCESSING` recovery, and async `202 Accepted` `POST /v1/schedules/billing/run` (`10` tests passed).

@@ -23,10 +23,12 @@ import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -47,8 +49,12 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest
+@AutoConfigureMockMvc
 @Testcontainers
 class ScheduleOutboxKafkaIntegrationTest {
 
@@ -83,7 +89,7 @@ class ScheduleOutboxKafkaIntegrationTest {
         registry.add("spring.data.redis.password", () -> "");
         registry.add("spring.kafka.bootstrap-servers", kafka::getBootstrapServers);
         registry.add("spring.kafka.listener.auto-startup", () -> "true");
-        registry.add("spring.task.scheduling.enabled", () -> "false");
+        registry.add("bnpl.scheduling.enabled", () -> "false");
         registry.add("bnpl.kafka.retry.initial-interval-ms", () -> "50");
         registry.add("bnpl.kafka.retry.multiplier", () -> "2.0");
         registry.add("bnpl.kafka.retry.max-interval-ms", () -> "100");
@@ -113,6 +119,9 @@ class ScheduleOutboxKafkaIntegrationTest {
 
     @Autowired
     private Clock clock;
+
+    @Autowired
+    private MockMvc mockMvc;
 
     @Test
     void shouldExecuteNightlyBillingWithoutLazyExceptionPublishOutboxAndRoutePoisonPillToDlq() throws Exception {
@@ -194,6 +203,11 @@ class ScheduleOutboxKafkaIntegrationTest {
             assertThat(new String(dlqRecords.get(0).headers().lastHeader("kafka_dlt-original-topic").value(), StandardCharsets.UTF_8))
                     .isEqualTo(KafkaTopics.ORDERS_EVENTS);
         }
+
+        // Verify billing trigger endpoint returns 202 Accepted asynchronously
+        mockMvc.perform(post("/v1/schedules/billing/run"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.status").value("ACCEPTED"));
     }
 
     private KafkaConsumer<String, String> createStringConsumer(String groupId) {

@@ -65,7 +65,7 @@ class ScheduleOptimisticLockingIntegrationTest {
     private EntityManager entityManager;
 
     @Test
-    void shouldFindDueInstallmentsViaKeysetCursorWithoutNPlusOneOrPreSelectOnInsert() {
+    void shouldFindDueInstallmentsViaCompositeDueDateIdCursorWithoutNPlusOneOrPreSelectOnInsert() {
         Statistics stats = entityManager.getEntityManagerFactory()
                 .unwrap(SessionFactory.class)
                 .getStatistics();
@@ -78,11 +78,11 @@ class ScheduleOptimisticLockingIntegrationTest {
         );
 
         InstallmentEntity inst1 = new InstallmentEntity(
-                UUID.fromString("00000000-0000-0000-0000-000000000001"),
+                UUID.fromString("00000000-0000-0000-0000-000000000002"),
                 1, new BigDecimal("25.00"), LocalDate.of(2026, 11, 30), InstallmentStatus.PENDING
         );
         InstallmentEntity inst2 = new InstallmentEntity(
-                UUID.fromString("00000000-0000-0000-0000-000000000002"),
+                UUID.fromString("00000000-0000-0000-0000-000000000001"),
                 2, new BigDecimal("25.00"), LocalDate.of(2026, 12, 1), InstallmentStatus.PENDING
         );
 
@@ -98,14 +98,21 @@ class ScheduleOptimisticLockingIntegrationTest {
         entityManager.clear();
         stats.clear();
 
-        List<InstallmentEntity> due = installmentRepository.findDueInstallmentsWithSchedule(
-                InstallmentStatus.PENDING, LocalDate.of(2026, 12, 1), null, PageRequest.of(0, 10)
-        );
-
-        assertThat(due).hasSize(2);
-        assertThat(due.get(0).getSchedule().getOrderId()).isEqualTo(orderId);
-        // Single JOIN FETCH query
+        List<InstallmentEntity> page1 = installmentRepository.findFirstDueInstallments(
+                LocalDate.of(2026, 12, 1), PageRequest.of(0, 1));
+        assertThat(page1).hasSize(1);
+        assertThat(page1.get(0).getId()).isEqualTo(inst1.getId());
+        assertThat(page1.get(0).getSchedule().getOrderId()).isEqualTo(orderId);
         assertThat(stats.getPrepareStatementCount()).isEqualTo(1);
+
+        List<InstallmentEntity> page2 = installmentRepository.findNextDueInstallments(
+                LocalDate.of(2026, 12, 1),
+                page1.get(0).getDueDate(),
+                page1.get(0).getId(),
+                PageRequest.of(0, 1)
+        );
+        assertThat(page2).hasSize(1);
+        assertThat(page2.get(0).getId()).isEqualTo(inst2.getId());
     }
 
     @Test
@@ -128,7 +135,7 @@ class ScheduleOptimisticLockingIntegrationTest {
                 .setParameter("id", inst.getId())
                 .executeUpdate();
 
-        loadedEntity.markProcessing();
+        loadedEntity.markProcessing(Instant.parse("2026-12-01T10:05:00Z"));
         assertThatThrownBy(() -> {
             installmentRepository.saveAndFlush(loadedEntity);
             entityManager.flush();

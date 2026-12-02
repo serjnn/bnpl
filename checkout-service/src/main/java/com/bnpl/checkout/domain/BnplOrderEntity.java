@@ -1,6 +1,7 @@
 package com.bnpl.checkout.domain;
 
 import com.bnpl.common.enums.OrderStatus;
+import com.bnpl.common.money.InstallmentPlanCalculator;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -35,13 +36,34 @@ public class BnplOrderEntity implements Persistable<UUID> {
     @Column(name = "total_amount", nullable = false, precision = 19, scale = 2)
     private BigDecimal totalAmount;
 
+    @Column(name = "currency", nullable = false, length = 3)
+    private String currency;
+
+    @Column(name = "request_hash", length = 64)
+    private String requestHash;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 32)
     private OrderStatus status;
 
+    @Column(name = "payment_intent_id")
+    private UUID paymentIntentId;
+
+    @Column(name = "payment_external_tx_id", length = 128)
+    private String paymentExternalTxId;
+
+    @Column(name = "card_token", length = 128)
+    private String cardToken;
+
+    @Column(name = "rejection_reason", length = 256)
+    private String rejectionReason;
+
     @Version
     @Column(name = "version", nullable = false)
     private Long version;
+
+    @Column(name = "updated_at")
+    private Instant updatedAt;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -59,12 +81,27 @@ public class BnplOrderEntity implements Persistable<UUID> {
                            BigDecimal totalAmount,
                            OrderStatus status,
                            Instant createdAt) {
+        this(id, merchantOrderId, userId, totalAmount, InstallmentPlanCalculator.DEFAULT_CURRENCY,
+                null, status, createdAt);
+    }
+
+    public BnplOrderEntity(UUID id,
+                           String merchantOrderId,
+                           UUID userId,
+                           BigDecimal totalAmount,
+                           String currency,
+                           String requestHash,
+                           OrderStatus status,
+                           Instant createdAt) {
         this.id = Objects.requireNonNull(id, "id must not be null");
         this.merchantOrderId = Objects.requireNonNull(merchantOrderId, "merchantOrderId must not be null");
         this.userId = Objects.requireNonNull(userId, "userId must not be null");
         this.totalAmount = Objects.requireNonNull(totalAmount, "totalAmount must not be null");
+        this.currency = Objects.requireNonNull(currency, "currency must not be null");
+        this.requestHash = requestHash;
         this.status = Objects.requireNonNull(status, "status must not be null");
         this.createdAt = Objects.requireNonNull(createdAt, "createdAt must not be null");
+        this.updatedAt = this.createdAt;
         this.version = 0L;
     }
 
@@ -84,8 +121,38 @@ public class BnplOrderEntity implements Persistable<UUID> {
         return newEntity;
     }
 
+    public void markAuthorized(UUID paymentIntentId,
+                               String paymentExternalTxId,
+                               String cardToken,
+                               Instant now) {
+        this.status = OrderStatus.AUTHORIZED;
+        this.paymentIntentId = paymentIntentId;
+        this.paymentExternalTxId = paymentExternalTxId;
+        this.cardToken = cardToken;
+        this.rejectionReason = null;
+        this.updatedAt = now;
+    }
+
     public void markAuthorized() {
         this.status = OrderStatus.AUTHORIZED;
+    }
+
+    public void markPaymentUnknown(UUID paymentIntentId, String reason, Instant now) {
+        this.status = OrderStatus.PAYMENT_UNKNOWN;
+        if (paymentIntentId != null) {
+            this.paymentIntentId = paymentIntentId;
+        }
+        this.rejectionReason = reason;
+        this.updatedAt = now;
+    }
+
+    public void markRejected(UUID paymentIntentId, String reason, Instant now) {
+        this.status = OrderStatus.REJECTED;
+        if (paymentIntentId != null) {
+            this.paymentIntentId = paymentIntentId;
+        }
+        this.rejectionReason = reason;
+        this.updatedAt = now;
     }
 
     public void markRejected() {
@@ -104,12 +171,40 @@ public class BnplOrderEntity implements Persistable<UUID> {
         return totalAmount;
     }
 
+    public String getCurrency() {
+        return currency;
+    }
+
+    public String getRequestHash() {
+        return requestHash;
+    }
+
     public OrderStatus getStatus() {
         return status;
     }
 
+    public UUID getPaymentIntentId() {
+        return paymentIntentId;
+    }
+
+    public String getPaymentExternalTxId() {
+        return paymentExternalTxId;
+    }
+
+    public String getCardToken() {
+        return cardToken;
+    }
+
+    public String getRejectionReason() {
+        return rejectionReason;
+    }
+
     public Long getVersion() {
         return version;
+    }
+
+    public Instant getUpdatedAt() {
+        return updatedAt;
     }
 
     public Instant getCreatedAt() {

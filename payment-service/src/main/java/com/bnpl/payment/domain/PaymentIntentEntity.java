@@ -1,6 +1,7 @@
 package com.bnpl.payment.domain;
 
 import com.bnpl.common.enums.PaymentStatus;
+import com.bnpl.payment.exception.InvalidPaymentStateTransitionException;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -28,6 +29,9 @@ public class PaymentIntentEntity implements Persistable<UUID> {
 
     @Column(name = "idempotency_key", nullable = false, unique = true, length = 128)
     private String idempotencyKey;
+
+    @Column(name = "request_hash", length = 64)
+    private String requestHash;
 
     @Column(name = "order_id", nullable = false)
     private UUID orderId;
@@ -63,6 +67,18 @@ public class PaymentIntentEntity implements Persistable<UUID> {
     @Column(name = "external_tx_id", length = 128)
     private String externalTxId;
 
+    @Column(name = "failure_code", length = 64)
+    private String failureCode;
+
+    @Column(name = "failure_reason", length = 512)
+    private String failureReason;
+
+    @Column(name = "settled_at")
+    private Instant settledAt;
+
+    @Column(name = "updated_at")
+    private Instant updatedAt;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -90,8 +106,27 @@ public class PaymentIntentEntity implements Persistable<UUID> {
                                String cardBlindHash,
                                PaymentStatus status,
                                Instant createdAt) {
+        this(id, idempotencyKey, null, orderId, userId, installmentId, installmentNumber,
+                amount, currency, cardMask, cardToken, cardBlindHash, status, createdAt);
+    }
+
+    public PaymentIntentEntity(UUID id,
+                               String idempotencyKey,
+                               String requestHash,
+                               UUID orderId,
+                               UUID userId,
+                               UUID installmentId,
+                               Integer installmentNumber,
+                               BigDecimal amount,
+                               String currency,
+                               String cardMask,
+                               String cardToken,
+                               String cardBlindHash,
+                               PaymentStatus status,
+                               Instant createdAt) {
         this.id = Objects.requireNonNull(id, "id must not be null");
         this.idempotencyKey = Objects.requireNonNull(idempotencyKey, "idempotencyKey must not be null");
+        this.requestHash = requestHash;
         this.orderId = Objects.requireNonNull(orderId, "orderId must not be null");
         this.userId = Objects.requireNonNull(userId, "userId must not be null");
         this.installmentId = installmentId;
@@ -103,6 +138,7 @@ public class PaymentIntentEntity implements Persistable<UUID> {
         this.cardBlindHash = Objects.requireNonNull(cardBlindHash, "cardBlindHash must not be null");
         this.status = Objects.requireNonNull(status, "status must not be null");
         this.createdAt = Objects.requireNonNull(createdAt, "createdAt must not be null");
+        this.updatedAt = this.createdAt;
         this.version = 0L;
     }
 
@@ -122,18 +158,61 @@ public class PaymentIntentEntity implements Persistable<UUID> {
         return newEntity;
     }
 
-    public void markSucceeded(String externalTxId) {
+    public void markSucceeded(String externalTxId, Instant now) {
+        if (this.status != PaymentStatus.PROCESSING && this.status != PaymentStatus.UNKNOWN) {
+            throw new InvalidPaymentStateTransitionException(
+                    "Cannot transition payment intent " + id + " from " + status + " to SUCCEEDED");
+        }
         this.status = PaymentStatus.SUCCEEDED;
         this.externalTxId = externalTxId;
+        this.failureCode = null;
+        this.failureReason = null;
+        this.settledAt = now;
+        this.updatedAt = now;
     }
 
-    public void markFailed(String externalTxId) {
+    public void markFailed(String failureCode, String failureReason, Instant now) {
+        if (this.status != PaymentStatus.PROCESSING && this.status != PaymentStatus.UNKNOWN) {
+            throw new InvalidPaymentStateTransitionException(
+                    "Cannot transition payment intent " + id + " from " + status + " to FAILED");
+        }
         this.status = PaymentStatus.FAILED;
-        this.externalTxId = externalTxId;
+        this.externalTxId = null;
+        this.failureCode = failureCode;
+        this.failureReason = failureReason;
+        this.updatedAt = now;
+    }
+
+    public void markUnknown(String failureCode, String failureReason, Instant now) {
+        if (this.status != PaymentStatus.PROCESSING) {
+            throw new InvalidPaymentStateTransitionException(
+                    "Cannot transition payment intent " + id + " from " + status + " to UNKNOWN");
+        }
+        this.status = PaymentStatus.UNKNOWN;
+        this.failureCode = failureCode;
+        this.failureReason = failureReason;
+        this.updatedAt = now;
+    }
+
+    public void markVoided(String failureCode, String failureReason, Instant now) {
+        if (this.status != PaymentStatus.SUCCEEDED
+                && this.status != PaymentStatus.UNKNOWN
+                && this.status != PaymentStatus.PROCESSING) {
+            throw new InvalidPaymentStateTransitionException(
+                    "Cannot void payment intent " + id + " from state " + status);
+        }
+        this.status = PaymentStatus.FAILED;
+        this.failureCode = failureCode;
+        this.failureReason = failureReason;
+        this.updatedAt = now;
     }
 
     public String getIdempotencyKey() {
         return idempotencyKey;
+    }
+
+    public String getRequestHash() {
+        return requestHash;
     }
 
     public UUID getOrderId() {
@@ -178,6 +257,22 @@ public class PaymentIntentEntity implements Persistable<UUID> {
 
     public String getExternalTxId() {
         return externalTxId;
+    }
+
+    public String getFailureCode() {
+        return failureCode;
+    }
+
+    public String getFailureReason() {
+        return failureReason;
+    }
+
+    public Instant getSettledAt() {
+        return settledAt;
+    }
+
+    public Instant getUpdatedAt() {
+        return updatedAt;
     }
 
     public Instant getCreatedAt() {

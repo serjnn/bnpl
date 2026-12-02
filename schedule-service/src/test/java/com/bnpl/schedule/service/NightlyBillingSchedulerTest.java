@@ -1,7 +1,5 @@
 package com.bnpl.schedule.service;
 
-import com.bnpl.common.constants.EventTypes;
-import com.bnpl.common.constants.KafkaTopics;
 import com.bnpl.common.enums.InstallmentStatus;
 import com.bnpl.common.enums.ScheduleStatus;
 import com.bnpl.schedule.domain.InstallmentEntity;
@@ -49,11 +47,10 @@ class NightlyBillingSchedulerTest {
 
     private InstallmentStateService installmentStateService;
     private NightlyBillingScheduler scheduler;
-    private ObjectMapper objectMapper;
 
     @BeforeEach
     void setUp() {
-        objectMapper = new ObjectMapper();
+        ObjectMapper objectMapper = new ObjectMapper();
         objectMapper.registerModule(new JavaTimeModule());
         ScheduleOutboxWriter outboxWriter = new ScheduleOutboxWriter(outboxMessageRepository, objectMapper);
         installmentStateService = new InstallmentStateService(installmentRepository, outboxWriter, FIXED_CLOCK);
@@ -62,7 +59,7 @@ class NightlyBillingSchedulerTest {
     }
 
     @Test
-    void shouldIterateUsingKeysetCursorAndDispatchCommands() {
+    void shouldIterateUsingCompositeDueDateIdKeysetCursorAndDispatchCommands() {
         UUID orderId = UUID.randomUUID();
         PaymentScheduleEntity schedule = new PaymentScheduleEntity(
                 UUID.randomUUID(), orderId, UUID.randomUUID(), new BigDecimal("100.00"),
@@ -82,12 +79,14 @@ class NightlyBillingSchedulerTest {
         );
         inst2.setSchedule(schedule);
 
-        when(installmentRepository.findDueInstallmentsWithSchedule(
-                eq(InstallmentStatus.PENDING), eq(today), eq(null), any(Pageable.class)))
+        when(installmentRepository.findFirstStuckProcessing(any(), any(Pageable.class)))
+                .thenReturn(Collections.emptyList());
+        when(installmentRepository.findFirstDueInstallments(eq(today), any(Pageable.class)))
                 .thenReturn(List.of(inst1, inst2));
-
-        when(installmentRepository.findDueInstallmentsWithSchedule(
-                eq(InstallmentStatus.PENDING), eq(today), eq(inst2.getId()), any(Pageable.class)))
+        when(installmentRepository.findNextDueInstallments(
+                eq(today), eq(inst2.getDueDate()), eq(inst2.getId()), any(Pageable.class)))
+                .thenReturn(Collections.emptyList());
+        when(installmentRepository.findFirstGraceRetryInstallments(any(), any(Pageable.class)))
                 .thenReturn(Collections.emptyList());
 
         when(installmentRepository.findByIdWithSchedule(inst1.getId())).thenReturn(Optional.of(inst1));

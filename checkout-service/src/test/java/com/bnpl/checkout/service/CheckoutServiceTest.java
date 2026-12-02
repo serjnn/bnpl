@@ -7,6 +7,8 @@ import com.bnpl.checkout.domain.BnplOrderEntity;
 import com.bnpl.checkout.domain.OutboxMessageEntity;
 import com.bnpl.checkout.dto.CheckoutRequest;
 import com.bnpl.checkout.dto.CheckoutResponse;
+import com.bnpl.checkout.exception.CheckoutInProgressException;
+import com.bnpl.checkout.exception.IdempotencyMismatchException;
 import com.bnpl.checkout.repository.BnplOrderRepository;
 import com.bnpl.checkout.repository.OutboxMessageRepository;
 import com.bnpl.common.enums.OrderStatus;
@@ -28,6 +30,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -69,7 +72,7 @@ class CheckoutServiceTest {
                 2500
         );
         transactionService = new CheckoutTransactionService(orderRepository, outboxMessageRepository, objectMapper, FIXED_CLOCK);
-        checkoutService = new CheckoutService(orderRepository, transactionService, paymentServiceClient, riskScoringClient, properties);
+        checkoutService = new CheckoutService(transactionService, paymentServiceClient, riskScoringClient, properties);
 
         lenient().when(riskScoringClient.evaluate(any(UUID.class), any(UUID.class), any(BigDecimal.class), anyString()))
                 .thenAnswer(inv -> new RiskScoringClient.ScoringResult(
@@ -83,8 +86,7 @@ class CheckoutServiceTest {
         BigDecimal totalAmount = new BigDecimal("100.00");
         CheckoutRequest request = new CheckoutRequest(userId, merchantOrderId, totalAmount, "4111222233334444");
 
-        when(orderRepository.findByMerchantOrderId(merchantOrderId)).thenReturn(Optional.empty());
-        when(orderRepository.save(any(BnplOrderEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+        stubClaimSuccess(userId, merchantOrderId, totalAmount, request);
 
         PaymentServiceClient.PaymentResult paymentResult = new PaymentServiceClient.PaymentResult(
                 UUID.randomUUID(),
@@ -100,17 +102,13 @@ class CheckoutServiceTest {
                 any(UUID.class), eq(userId), eq(new BigDecimal("25.00")), eq("4111222233334444"), any(String.class)))
                 .thenReturn(paymentResult);
 
-        when(orderRepository.findById(any(UUID.class))).thenAnswer(inv -> {
-            UUID id = inv.getArgument(0);
-            return Optional.of(new BnplOrderEntity(id, merchantOrderId, userId, totalAmount, OrderStatus.PAYMENT_PROCESSING, Instant.now(FIXED_CLOCK)));
-        });
-
         CheckoutResponse response = checkoutService.checkout(request);
 
         assertThat(response).isNotNull();
         assertThat(response.status()).isEqualTo(OrderStatus.AUTHORIZED);
         assertThat(response.firstShareAmount()).isEqualByComparingTo("25.00");
         assertThat(response.cardToken()).isEqualTo("tok_card_test");
+        assertThat(response.paymentExternalTxId()).isEqualTo("tx_bank_123");
 
         ArgumentCaptor<OutboxMessageEntity> outboxCaptor = ArgumentCaptor.forClass(OutboxMessageEntity.class);
         verify(outboxMessageRepository).save(outboxCaptor.capture());
@@ -120,70 +118,100 @@ class CheckoutServiceTest {
     }
 
     @Test
-    void shouldRejectOrderWhenPaymentFails() {
+    void shouldMarkOrderPaymentUnknownWhenPaymentTimeoutAmbiguous() {
+        UUID userId = UUID.randomUUID();
+        String merchantOrderId = "merchant-order-timeout";
+        BigDecimal totalAmount = new BigDecimal("100.00");
+        CheckoutRequest request = new CheckoutRequest(userId, merchantOrderId, totalAmount, "4111222233339999");
+
+        stubClaimSuccess(userId, merchantOrderId, totalAmount, request);
+
+        PaymentServiceClient.PaymentResult unknownResult = new PaymentServiceClient.PaymentResult(
+                null, UUID.randomUUID(), PaymentStatus.UNKNOWN, null,
+                "PAYMENT_TRANSPORT_AMBIGUOUS", "Read timed out", null, null, null);
+        when(paymentServiceClient.chargeFirstShare(
+                any(UUID.class), eq(userId), eq(new BigDecimal("25.00")), eq("4111222233339999"), any(String.class)))
+                .thenReturn(unknownResult);
+
+        CheckoutResponse response = checkoutService.checkout(request);
+
+        assertThat(response.status()).isEqualTo(OrderStatus.PAYMENT_UNKNOWN);
+        assertThat(response.rejectionReason()).isEqualTo("PAYMENT_TRANSPORT_AMBIGUOUS");
+        verify(outboxMessageRepository, never()).save(any());
+    }
+
+    @Test
+    void shouldRejectOrderWhenPaymentExplicitlyDeclined() {
         UUID userId = UUID.randomUUID();
         String merchantOrderId = "merchant-order-declined";
         BigDecimal totalAmount = new BigDecimal("100.00");
         CheckoutRequest request = new CheckoutRequest(userId, merchantOrderId, totalAmount, "4111222233330000");
 
-        when(orderRepository.findByMerchantOrderId(merchantOrderId)).thenReturn(Optional.empty());
-        when(orderRepository.save(any(BnplOrderEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+        stubClaimSuccess(userId, merchantOrderId, totalAmount, request);
 
         PaymentServiceClient.PaymentResult paymentResult = new PaymentServiceClient.PaymentResult(
-                null,
-                UUID.randomUUID(),
-                PaymentStatus.FAILED,
-                null,
-                null,
-                null,
-                null
-        );
+                UUID.randomUUID(), UUID.randomUUID(), PaymentStatus.FAILED, null,
+                "INSUFFICIENT_FUNDS", "Declined", null, null, null);
 
         when(paymentServiceClient.chargeFirstShare(
                 any(UUID.class), eq(userId), eq(new BigDecimal("25.00")), eq("4111222233330000"), any(String.class)))
                 .thenReturn(paymentResult);
 
-        when(orderRepository.findById(any(UUID.class))).thenAnswer(inv -> {
-            UUID id = inv.getArgument(0);
-            return Optional.of(new BnplOrderEntity(id, merchantOrderId, userId, totalAmount, OrderStatus.PAYMENT_PROCESSING, Instant.now(FIXED_CLOCK)));
-        });
-
         CheckoutResponse response = checkoutService.checkout(request);
 
         assertThat(response).isNotNull();
         assertThat(response.status()).isEqualTo(OrderStatus.REJECTED);
+        assertThat(response.rejectionReason()).isEqualTo("INSUFFICIENT_FUNDS");
         verify(outboxMessageRepository, never()).save(any());
     }
 
     @Test
-    void shouldReturnExistingOrderWhenMerchantOrderIdDuplicate() {
+    void shouldReturnExistingOrderOrRejectMismatchAndInProgressOnDuplicateMerchantOrderId() {
         UUID orderId = UUID.randomUUID();
         UUID userId = UUID.randomUUID();
         String merchantOrderId = "merchant-order-duplicate";
         BigDecimal totalAmount = new BigDecimal("200.00");
+        CheckoutRequest request = new CheckoutRequest(userId, merchantOrderId, totalAmount, "4111222233334444");
+        String hash = CheckoutService.computeRequestHash(request);
+
         BnplOrderEntity existingEntity = new BnplOrderEntity(
-                orderId, merchantOrderId, userId, totalAmount, OrderStatus.AUTHORIZED, Instant.now(FIXED_CLOCK)
+                orderId, merchantOrderId, userId, totalAmount, "RUB", hash,
+                OrderStatus.AUTHORIZED, Instant.now(FIXED_CLOCK)
         );
 
+        when(orderRepository.claimOrderIfAbsent(any(), eq(merchantOrderId), eq(userId), any(), eq("RUB"), eq(hash), any()))
+                .thenReturn(0);
         when(orderRepository.findByMerchantOrderId(merchantOrderId)).thenReturn(Optional.of(existingEntity));
 
-        CheckoutRequest request = new CheckoutRequest(userId, merchantOrderId, totalAmount, "4111222233334444");
         CheckoutResponse response = checkoutService.checkout(request);
 
         assertThat(response.orderId()).isEqualTo(orderId);
         assertThat(response.status()).isEqualTo(OrderStatus.AUTHORIZED);
         verify(paymentServiceClient, never()).chargeFirstShare(any(), any(), any(), any(), any());
+
+        // Different amount for same merchantOrderId -> IdempotencyMismatchException
+        CheckoutRequest mismatched = new CheckoutRequest(userId, merchantOrderId, new BigDecimal("300.00"), "4111222233334444");
+        assertThatThrownBy(() -> checkoutService.checkout(mismatched))
+                .isInstanceOf(IdempotencyMismatchException.class);
+
+        // Existing order in PAYMENT_PROCESSING -> CheckoutInProgressException
+        BnplOrderEntity inProgress = new BnplOrderEntity(
+                orderId, merchantOrderId, userId, totalAmount, "RUB", hash,
+                OrderStatus.PAYMENT_PROCESSING, Instant.now(FIXED_CLOCK)
+        );
+        when(orderRepository.findByMerchantOrderId(merchantOrderId)).thenReturn(Optional.of(inProgress));
+        assertThatThrownBy(() -> checkoutService.checkout(request))
+                .isInstanceOf(CheckoutInProgressException.class);
     }
 
     @Test
     void shouldUseSharedInstallmentCalculatorRoundingDownForFirstShare() {
         UUID userId = UUID.randomUUID();
         String merchantOrderId = "merchant-order-rounding";
-        BigDecimal totalAmount = new BigDecimal("100.03"); // floor(100.03 / 4) = 25.00, 4th share = 25.03
+        BigDecimal totalAmount = new BigDecimal("100.03");
         CheckoutRequest request = new CheckoutRequest(userId, merchantOrderId, totalAmount, "4111222233334444");
 
-        when(orderRepository.findByMerchantOrderId(merchantOrderId)).thenReturn(Optional.empty());
-        when(orderRepository.save(any(BnplOrderEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+        stubClaimSuccess(userId, merchantOrderId, totalAmount, request);
 
         PaymentServiceClient.PaymentResult paymentResult = new PaymentServiceClient.PaymentResult(
                 UUID.randomUUID(),
@@ -198,11 +226,6 @@ class CheckoutServiceTest {
         when(paymentServiceClient.chargeFirstShare(any(UUID.class), eq(userId), eq(new BigDecimal("25.00")), any(), any()))
                 .thenReturn(paymentResult);
 
-        when(orderRepository.findById(any(UUID.class))).thenAnswer(inv -> {
-            UUID id = inv.getArgument(0);
-            return Optional.of(new BnplOrderEntity(id, merchantOrderId, userId, totalAmount, OrderStatus.PAYMENT_PROCESSING, Instant.now(FIXED_CLOCK)));
-        });
-
         CheckoutResponse response = checkoutService.checkout(request);
 
         assertThat(response.firstShareAmount()).isEqualByComparingTo("25.00");
@@ -215,12 +238,7 @@ class CheckoutServiceTest {
         BigDecimal totalAmount = new BigDecimal("75000.00");
         CheckoutRequest request = new CheckoutRequest(userId, merchantOrderId, totalAmount, "4111222233334444");
 
-        when(orderRepository.findByMerchantOrderId(merchantOrderId)).thenReturn(Optional.empty());
-        when(orderRepository.save(any(BnplOrderEntity.class))).thenAnswer(inv -> inv.getArgument(0));
-        when(orderRepository.findById(any(UUID.class))).thenAnswer(inv -> {
-            UUID id = inv.getArgument(0);
-            return Optional.of(new BnplOrderEntity(id, merchantOrderId, userId, totalAmount, OrderStatus.PAYMENT_PROCESSING, Instant.now(FIXED_CLOCK)));
-        });
+        stubClaimSuccess(userId, merchantOrderId, totalAmount, request);
         when(riskScoringClient.evaluate(any(UUID.class), eq(userId), eq(totalAmount), anyString()))
                 .thenReturn(new RiskScoringClient.ScoringResult(
                         UUID.randomUUID(), UUID.randomUUID(), "HEAVY_TRACK",
@@ -229,7 +247,22 @@ class CheckoutServiceTest {
         CheckoutResponse response = checkoutService.checkout(request);
 
         assertThat(response.status()).isEqualTo(OrderStatus.REJECTED);
+        assertThat(response.rejectionReason()).isEqualTo("PDN_EXCEEDS_50_PERCENT");
         verify(paymentServiceClient, never()).chargeFirstShare(any(), any(), any(), any(), any());
         verify(outboxMessageRepository, never()).save(any());
+    }
+
+    private void stubClaimSuccess(UUID userId, String merchantOrderId, BigDecimal totalAmount, CheckoutRequest request) {
+        String hash = CheckoutService.computeRequestHash(request);
+        when(orderRepository.claimOrderIfAbsent(
+                any(UUID.class), eq(merchantOrderId), eq(userId), any(), eq("RUB"), eq(hash), any()))
+                .thenReturn(1);
+        when(orderRepository.findByMerchantOrderId(merchantOrderId)).thenAnswer(inv -> Optional.of(
+                new BnplOrderEntity(UUID.randomUUID(), merchantOrderId, userId, totalAmount, "RUB", hash,
+                        OrderStatus.PAYMENT_PROCESSING, Instant.now(FIXED_CLOCK))));
+        when(orderRepository.findById(any(UUID.class))).thenAnswer(inv -> Optional.of(
+                new BnplOrderEntity(inv.getArgument(0), merchantOrderId, userId, totalAmount, "RUB", hash,
+                        OrderStatus.PAYMENT_PROCESSING, Instant.now(FIXED_CLOCK))));
+        when(orderRepository.save(any(BnplOrderEntity.class))).thenAnswer(inv -> inv.getArgument(0));
     }
 }

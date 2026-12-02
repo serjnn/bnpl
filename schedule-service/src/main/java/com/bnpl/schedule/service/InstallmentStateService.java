@@ -43,7 +43,7 @@ public class InstallmentStateService {
     }
 
     /**
-     * Atomically marks an installment as PROCESSING (enforcing @Version optimistic locking),
+     * Atomically marks a PENDING or GRACE_PERIOD installment as PROCESSING (enforcing @Version),
      * enqueues ProcessPaymentCommand into schedule_schema.outbox_messages, and returns an immutable
      * record so no lazy Hibernate proxy ever crosses outside @Transactional.
      */
@@ -52,11 +52,13 @@ public class InstallmentStateService {
         InstallmentEntity installment = installmentRepository.findByIdWithSchedule(installmentId)
                 .orElseThrow(() -> new IllegalStateException("Installment not found: " + installmentId));
 
-        if (installment.getStatus() != InstallmentStatus.PENDING) {
+        if (installment.getStatus() != InstallmentStatus.PENDING
+                && installment.getStatus() != InstallmentStatus.GRACE_PERIOD) {
             return Optional.empty();
         }
 
-        installment.markProcessing();
+        Instant now = Instant.now(clock);
+        installment.markProcessing(now);
         InstallmentEntity saved = installmentRepository.saveAndFlush(installment);
         PaymentScheduleEntity schedule = saved.getSchedule();
 
@@ -94,9 +96,21 @@ public class InstallmentStateService {
                 EventTypes.PROCESS_PAYMENT,
                 data.orderId().toString(),
                 command,
-                Instant.now(clock)
+                now
         );
 
         return Optional.of(data);
+    }
+
+    @Transactional
+    public boolean recoverStuckProcessing(UUID installmentId) {
+        InstallmentEntity installment = installmentRepository.findById(installmentId)
+                .orElse(null);
+        if (installment == null || installment.getStatus() != InstallmentStatus.PROCESSING) {
+            return false;
+        }
+        installment.recoverStuckProcessing(Instant.now(clock));
+        installmentRepository.saveAndFlush(installment);
+        return true;
     }
 }

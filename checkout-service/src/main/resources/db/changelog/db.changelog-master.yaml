@@ -3,3 +3,5 @@ databaseChangeLog:
       file: db/changelog/changes/001-init-checkout-schema.sql
   - include:
       file: db/changelog/changes/002-r2-outbox-skip-locked.sql
+  - include:
+      file: db/changelog/changes/003-r3-checkout-hardening.sql
